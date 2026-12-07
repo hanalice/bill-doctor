@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Bill Doctor（账单医生）四账合一财务分析 CLI 入口（支持单年全量与季度/半年幂等增量合并）。
+
+用法示例（单年全量）：
+  python3 scripts/run_analysis.py \
+    --bill-dir "账单流水-2025年账单" \
+    --cc-dir "账单流水-2025年账单" \
+    --start-date 2025-01-01 \
+    --end-date 2025-12-31 \
+    --out-csv "合并财务明细账_2025.csv"
+
+用法示例（季度/半年度追加到当年明细账，自动覆盖重叠日期区间实现幂等合并）：
+  python3 scripts/run_analysis.py \
+    --bill-dir "账单流水-2026Q2" \
+    --start-date 2026-04-01 \
+    --end-date 2026-06-30 \
+    --out-csv "合并财务明细账_2026.csv" \
+    --merge-existing
+"""
+
+import argparse
+import csv
+import glob
+import json
+import os
+import re
+import sys
+from decimal import Decimal
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from finance_pipeline.parsers import (
+    parse_alipay_csv,
+    parse_cc_pdf,
+    parse_cmb_pdf,
+    parse_wechat_xlsx,
+)
+from finance_pipeline.engine import (
+    export_csv,
+    load_rules,
+    merge_four_way,
+    summarize,
+)
+
+
+def _default_config_path():
+    """优先使用当前工作目录下的 config/rules.json（兼容软链接模式），否则回退到脚本上级目录。"""
+    cwd_cfg = os.path.join(os.getcwd(), 'config', 'rules.json')
+    if os.path.exists(cwd_cfg):
+        return cwd_cfg
+    return os.path.join(os.path.dirname(SCRIPT_DIR), 'config', 'rules.json')
+
+
+def _find_single_file(directory, patterns, label):
+    """在指定目录中按通配模式查找唯一原始账单文件。"""
+    matches = []
+    for pat in patterns:
+        matches.extend(glob.glob(os.path.join(directory, pat)))
+    matches = sorted(set(matches))
+    if not matches:
+        return None
+    if len(matches) > 1:
+        print(f"[警告] {label} 匹配到多个文件，默认使用第一个: {matches}", file=sys.stderr)
+    return matches[0]
+
+
+def _collect_cc_pdfs(cc_dirs):
+    """从多个目录收集招行信用卡账单 PDF，并按账单年月(YYYY-MM)去重。"""
+    by_ym = {}
+    for d in cc_dirs:
+        if not os.path.isdir(d):
+            print(f"[警告] 信用卡目录不存在，跳过: {d}", file=sys.stderr)
+            continue
+        for path in sorted(glob.glob(os.path.join(d, '*信用卡账单.pdf'))):
+            m = re.search(r'(\d{4})年(\d{1,2})月信用卡账单\.pdf', os.path.basename(path))
+            if not m:
+                continue
+            ym = f"{int(m.group(1)):04d}-{int(m.group(2)):02d}"
+            if ym not in by_ym:
+                by_ym[ym] = path
+    return [by_ym[k] for k in sorted(by_ym.keys())]
+
+
+def _load_existing_csv(path):
+    """读取已存在的标准 13 列年度合并明细账 CSV，用于季度/半年增量合并。"""
+    rows = []
+    with open(path, 'r', encoding='utf-8-sig') as f:
+        for r in csv.DictReader(f):
+            rows.append({
+                'date': r['记账日期'].strip(),
+                'month': r['月份'].strip(),
+                'source': r['账单来源'].strip(),
+                'scope': r['归属口径'].strip(),
+                'cat1': r['一级分类'].strip(),
+                'cat2': r['二级分类'].strip(),
+                'direction': r['收支方向'].strip(),
+                'amount': Decimal(r['金额(元)'].strip()),
+                'net': Decimal(r['净影响(元)'].strip()),
+                'method': r['支付/收款渠道'].strip(),
+                'counterparty': r['交易对方'].strip(),
+                'item': r['商品/摘要'].strip(),
+                'remark': r['备注'].strip(),
+            })
+    return rows
+
+
+def _merge_with_existing(existing_rows, new_rows, start_date, end_date):
+    """按日期区间幂等合并：保留原账本在 [start_date, end_date] 之外的记录，并合入本期新记录。"""
+    kept = []
+    replaced_cnt = 0
+    for r in existing_rows:
+        in_new_window = True
+        if start_date and r['date'] < start_date:
+            in_new_window = False
+        if end_date and r['date'] > end_date:
+            in_new_window = False
+        if in_new_window:
+            replaced_cnt += 1
+        else:
+            kept.append(r)
+    merged = kept + new_rows
+    merged.sort(key=lambda x: (x['date'], x['source']), reverse=True)
+    return merged, len(kept), replaced_cnt
+
+
+def _print_console_report(summary, merge_info=None):
+    """在终端打印精炼的校验结果与核心财务摘要。"""
+    p = summary['period']
+    recon = summary['reconciliation']
+    alerts = summary['quality_alerts']
+    cc = summary['cc_stats']
+
+    print("=" * 72)
+    print(f"四账合一执行完成 | 覆盖区间: {p['start_date']} ~ {p['end_date']} | 账本总明细: {p['total_rows']} 条")
+    if merge_info:
+        print(f"增量合并模式: 保留原账本 {merge_info['kept']} 条 | 替换重叠区间 {merge_info['replaced']} 条 | "
+              f"本次新入账 {merge_info['added']} 条")
+    print(f"招行借记卡勾稽: 共 {recon['total_records']} 笔 | 误差 {recon['mismatch_count']} 笔 | "
+          f"期初 {recon['opening_balance']} -> 期末 {recon['closing_balance']}")
+    print(f"信用卡直刷补齐: {cc['direct_count']} 笔 (净额 {cc['direct_net_expense']}) | "
+          f"招行与微/支去重剔除: {cc['cmb_deduped_with_ap_wx']} 笔")
+    print("=" * 72)
+
+    if alerts['unknown_cmb_summaries_count'] > 0:
+        print(f"\n[告警] 发现 {alerts['unknown_cmb_summaries_count']} 笔未知招行摘要，建议补充到 config/rules.json:")
+        for u in alerts['unknown_cmb_summaries_sample'][:10]:
+            print(f"  {u['date']} | {u['amount']:>10s} | {u['raw_rest']}")
+
+    if alerts['large_other_consumption_count'] > 0:
+        print(f"\n[告警] 发现 {alerts['large_other_consumption_count']} 笔 >=300 元的「其他日常消费」，建议核查归类:")
+        for u in alerts['large_other_consumption'][:12]:
+            print(f"  {u['date']} | {u['amount']:>9s} | {u['source']:10s} | {u['counterparty']} | {u['item']}")
+
+    print("\n--- 归属口径全景 ---")
+    for scope, d in sorted(summary['overview_by_scope'].items(), key=lambda x: -abs(Decimal(x[1]['net']))):
+        print(f"  {scope:16s} | 笔数={d['count']:4d} | 流入={Decimal(d['in']):11,.2f} | "
+              f"流出={Decimal(d['out']):11,.2f} | 净额={Decimal(d['net']):11,.2f}")
+
+    print("\n--- 真实消费分类拆解 ---")
+    cons = summary['consumption_by_category']
+    for item in cons['items']:
+        print(f"  {item['cat1']:12s} | 笔数={item['count']:4d} | 净额={Decimal(item['net_expense']):10,.2f} ({item['ratio_pct']:>5s}%)")
+    print(f"  {'合计':12s} | 净额={Decimal(cons['total_net_expense']):10,.2f} (100.0%)")
+
+    print("\n--- 按月追踪 (主业收入 / 刚性月供 / 真实消费 / 沉没成本净出) ---")
+    for m in summary['monthly_tracking']:
+        print(f"  {m['month']} | 收入={Decimal(m['primary_income']):10,.2f} | "
+              f"月供={Decimal(m['debt_repay']):9,.2f} | 消费={Decimal(m['real_consumption']):9,.2f} | "
+              f"沉没={Decimal(m['sunk_cost_net_out']):10,.2f}")
+
+
+def main():
+    """解析命令行参数并串联多源解析、四账合并、增量合入、CSV 导出与统计汇总。"""
+    parser = argparse.ArgumentParser(description='Bill Doctor（账单医生）四账合一财务分析 CLI')
+    parser.add_argument('--bill-dir', required=True, help='本期原始账单目录（含招行借记卡 PDF、支付宝 CSV、微信 XLSX）')
+    parser.add_argument('--cc-dir', action='append', default=[], help='信用卡账单目录（可多次传入以合并跨月/跨年账单）')
+    parser.add_argument('--config', default=_default_config_path(),
+                        help='分类规则配置文件路径（默认读取当前目录 config/rules.json）')
+    parser.add_argument('--start-date', default=None, help='本期账单起始日期 YYYY-MM-DD（闭区间）')
+    parser.add_argument('--end-date', default=None, help='本期账单截止日期 YYYY-MM-DD（闭区间）')
+    parser.add_argument('--out-csv', required=True, help='目标年度合并明细账 CSV 路径（如 合并财务明细账_2026.csv）')
+    parser.add_argument('--merge-existing', action='store_true',
+                        help='若目标 CSV 已存在，则保留其区间外记录并与本期新记录幂等合并（适用于季度/半年追加）')
+    parser.add_argument('--out-summary', default=None, help='输出结构化汇总统计 JSON 路径（可选）')
+    args = parser.parse_args()
+
+    rules = load_rules(args.config)
+
+    cmb_path = _find_single_file(args.bill_dir, ['*招商*.pdf'], '招行借记卡流水 PDF')
+    alipay_path = _find_single_file(args.bill_dir, ['*支付宝*.csv'], '支付宝交易明细 CSV')
+    wechat_path = _find_single_file(args.bill_dir, ['*微信*.xlsx'], '微信支付账单 XLSX')
+
+    cc_dirs = args.cc_dir if args.cc_dir else [args.bill_dir]
+    cc_files = _collect_cc_pdfs(cc_dirs)
+
+    print(f"读取配置: {args.config}")
+    print(f"  招行借记卡: {cmb_path or '未找到'}")
+    print(f"  支付宝 CSV: {alipay_path or '未找到'}")
+    print(f"  微信 XLSX : {wechat_path or '未找到'}")
+    print(f"  信用卡 PDF: 共 {len(cc_files)} 份")
+
+    cmb, unknown_summaries, cmb_recon = ([], [], {'file': None, 'total_records': 0, 'opening_balance': '0', 'closing_balance': '0', 'mismatch_count': 0, 'mismatches': []})
+    if cmb_path:
+        cmb, unknown_summaries, cmb_recon = parse_cmb_pdf(cmb_path, rules.get('cmb_known_summaries', []))
+
+    alipay = parse_alipay_csv(alipay_path) if alipay_path else []
+    wechat = parse_wechat_xlsx(wechat_path) if wechat_path else []
+
+    cc_all = []
+    cc_stmt_months = []
+    for f in cc_files:
+        ym, recs = parse_cc_pdf(f)
+        cc_stmt_months.append(ym)
+        cc_all.extend(recs)
+
+    new_unified, cc_stats = merge_four_way(
+        cmb=cmb, alipay=alipay, wechat=wechat, cc_all=cc_all,
+        rules=rules, start_date=args.start_date, end_date=args.end_date
+    )
+    cc_stats['statement_months_loaded'] = cc_stmt_months
+
+    merge_info = None
+    final_unified = new_unified
+    if args.merge_existing and os.path.exists(args.out_csv):
+        existing_rows = _load_existing_csv(args.out_csv)
+        final_unified, kept_cnt, replaced_cnt = _merge_with_existing(
+            existing_rows, new_unified, args.start_date, args.end_date
+        )
+        merge_info = {'kept': kept_cnt, 'replaced': replaced_cnt, 'added': len(new_unified)}
+
+    export_csv(final_unified, args.out_csv)
+
+    effective_start = min((r['date'] for r in final_unified), default=args.start_date)
+    effective_end = max((r['date'] for r in final_unified), default=args.end_date)
+    summary = summarize(final_unified, cmb_recon, unknown_summaries, cc_stats, effective_start, effective_end)
+    if merge_info:
+        summary['merge_info'] = merge_info
+
+    if args.out_summary:
+        with open(args.out_summary, 'w', encoding='utf-8') as f:
+            json.dump(summary, f, ensure_ascii=False, indent=2)
+
+    _print_console_report(summary, merge_info=merge_info)
+
+
+if __name__ == '__main__':
+    main()

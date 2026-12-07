@@ -1,0 +1,668 @@
+#!/usr/bin/env python3
+"""自动读取工作区全部年度合并明细账 CSV，生成完全离线的多年+单年交互式财务 Dashboard。
+
+用法：
+  python3 scripts/build_dashboard.py
+  python3 scripts/build_dashboard.py --root . --out finance_dashboard.html
+
+特性：
+  - 自动扫描目标目录 `合并财务明细账_<YYYY>.csv`（4位年份，自动忽略旧滚动文件）
+  - 新增任意新年度账本后重跑即可自动扩展多年趋势与单年钻取
+  - 零外网 CDN 依赖、零个人硬编码（所有亲友图例、健康度评分与跑道测算器均由数据动态生成）
+"""
+
+import argparse
+import csv
+import glob
+import json
+import os
+import re
+from collections import defaultdict
+from decimal import Decimal
+
+
+def _discover_yearly_csvs(root_dir):
+    """按年份升序发现所有标准年度明细账（合并财务明细账_YYYY.csv）。"""
+    found = []
+    for path in sorted(glob.glob(os.path.join(root_dir, '合并财务明细账_*.csv'))):
+        m = re.match(r'^合并财务明细账_(\d{4})\.csv$', os.path.basename(path))
+        if m:
+            found.append((m.group(1), path))
+    return found
+
+
+def _aggregate_year(year, path):
+    """聚合单年明细账的核心指标、消费类目、亲友互转与逐月明细。"""
+    with open(path, 'r', encoding='utf-8-sig') as f:
+        rows = list(csv.DictReader(f))
+
+    by_scope = defaultdict(Decimal)
+    cons_by_cat = defaultdict(Decimal)
+    fam_by_person = defaultdict(lambda: {'in': Decimal('0'), 'out': Decimal('0'), 'net': Decimal('0')})
+    monthly = defaultdict(lambda: {
+        'income': Decimal('0'), 'debt': Decimal('0'), 'cons': Decimal('0'),
+        'sunk': Decimal('0'), 'fam': Decimal('0')
+    })
+    months = set()
+    special_income = Decimal('0')
+
+    for r in rows:
+        net = Decimal(r['净影响(元)'].strip())
+        scope = r['归属口径'].strip()
+        cat1 = r['一级分类'].strip()
+        cat2 = r['二级分类'].strip()
+        m = r['月份'].strip()
+        months.add(m)
+        by_scope[scope] += net
+
+        if scope == '主业收入':
+            monthly[m]['income'] += net
+        elif scope == '债务偿还':
+            monthly[m]['debt'] += -net
+        elif scope == '真实消费':
+            cons_by_cat[cat1] += -net
+            monthly[m]['cons'] += -net
+        elif scope == '沉没成本(亲友转出)':
+            monthly[m]['sunk'] += -net
+        elif scope == '亲友互转':
+            monthly[m]['fam'] += net
+            if net >= 0:
+                fam_by_person[cat2]['in'] += net
+            else:
+                fam_by_person[cat2]['out'] += -net
+            fam_by_person[cat2]['net'] += net
+        elif scope == '其他收入' and ('生育津贴' in cat2 or '医保基金' in cat2):
+            special_income += net
+
+    income = by_scope['主业收入']
+    loan_in = by_scope['融资借贷']
+    debt_out = -by_scope['债务偿还']
+    cons_out = -by_scope['真实消费']
+    sunk_out = -by_scope['沉没成本(亲友转出)']
+    fam_net = by_scope['亲友互转']
+    inv_net_in = -by_scope['投资理财变动']
+    month_cnt = max(len(months), 1)
+    label = f"{year}全年" if month_cnt >= 12 else f"{year}(1-{month_cnt}月)"
+
+    return {
+        'year': year,
+        'label': label,
+        'monthCount': month_cnt,
+        'rowCount': len(rows),
+        'dateMin': min((r['记账日期'] for r in rows), default=''),
+        'dateMax': max((r['记账日期'] for r in rows), default=''),
+        'income': float(income),
+        'extraIncome': float(special_income),
+        'loan': float(loan_in),
+        'debt': float(debt_out),
+        'cons': float(cons_out),
+        'sunk': float(sunk_out),
+        'famNet': float(fam_net),
+        'invNetIn': float(inv_net_in),
+        'famByPerson': {
+            k: {'in': float(v['in']), 'out': float(v['out']), 'net': float(v['net'])}
+            for k, v in fam_by_person.items()
+        },
+        'consByCat': [
+            [k, float(v)] for k, v in sorted(cons_by_cat.items(), key=lambda x: -x[1])
+        ],
+        'monthly': [
+            {
+                'month': m,
+                'income': float(monthly[m]['income']),
+                'debt': float(monthly[m]['debt']),
+                'cons': float(monthly[m]['cons']),
+                'sunk': float(monthly[m]['sunk']),
+                'fam': float(monthly[m]['fam']),
+            }
+            for m in sorted(months)
+        ],
+    }
+
+
+HTML_TEMPLATE = r"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bill Doctor · 个人财务健康度与跨年趋势看板</title>
+  <style>
+    :root {
+      --bg: #f8fafc; --card: #ffffff; --border: #e2e8f0;
+      --fg: #0f172a; --muted: #64748b;
+      --primary: #2563eb; --primary-fg: #ffffff;
+      --success: #16a34a; --warning: #d97706; --error: #dc2626;
+      --c1: #2563eb; --c2: #f97316; --c3: #8b5cf6; --c4: #14b8a6; --c5: #ec4899; --c6: #06b6d4;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b1120; --card: #111827; --border: #1f2937;
+        --fg: #f1f5f9; --muted: #94a3b8;
+        --primary: #3b82f6; --primary-fg: #ffffff;
+        --success: #22c55e; --warning: #f59e0b; --error: #f87171;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 20px 16px 40px;
+      background: var(--bg); color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 14px; line-height: 1.5;
+    }
+    .wrap { max-width: 1080px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+    .header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+    .header h1 { margin: 0; font-size: 20px; font-weight: 700; }
+    .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .badge { font-size: 12px; padding: 5px 12px; border-radius: 999px; background: var(--card); border: 1px solid var(--border); font-weight: 600; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 780px) { .grid-4, .grid-2, .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 520px) { .grid-4, .grid-2, .grid-3 { grid-template-columns: 1fr; } }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+    .kpi-val { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; margin: 4px 0 2px; }
+    .tabs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; }
+    .btn { padding: 7px 14px; border-radius: 7px; border: 1px solid var(--border); background: var(--card); color: var(--fg); font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+    .btn.active { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+    .pill { padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font-size: 12px; cursor: pointer; }
+    .pill.active { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+    .hidden { display: none !important; }
+    .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); margin: 6px 0 10px; }
+    .dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+    .line-dot { display: inline-block; width: 14px; height: 3px; margin-right: 5px; vertical-align: middle; }
+    .chart-box { width: 100%; overflow-x: auto; }
+    .tip { margin-top: 8px; padding: 8px 12px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); font-size: 12px; font-family: ui-monospace, SFMono-Regular, monospace; color: var(--muted); }
+    .bar-row { margin-bottom: 10px; }
+    .bar-head { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
+    .track { width: 100%; height: 8px; border-radius: 999px; background: var(--bg); overflow: hidden; }
+    .fill { height: 100%; border-radius: 999px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+    th, td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: right; }
+    th:first-child, td:first-child { text-align: left; }
+    th { color: var(--muted); font-weight: 600; }
+    svg text { font-size: 12px; fill: var(--muted); }
+    input[type="range"] { width: 100%; accent-color: var(--primary); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <div>
+        <h1 id="page-title">Bill Doctor · 个人财务健康度与跨年趋势看板</h1>
+        <div id="page-sub" class="sub"></div>
+      </div>
+      <div class="badge">多年汇总 + 单年钻取 · 100% 本地离线</div>
+    </div>
+
+    <div id="kpi-grid" class="grid-4"></div>
+
+    <div class="tabs" role="tablist">
+      <button class="btn active" data-tab="trend">多年收支与储蓄趋势</button>
+      <button class="btn" data-tab="transfer">亲友互转多年敞口</button>
+      <button class="btn" data-tab="drilldown">单年消费与逐月钻取</button>
+      <button class="btn" data-tab="health">健康度与跑道测算</button>
+    </div>
+
+    <!-- Panel 1 -->
+    <section id="panel-trend" class="card">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+        <div>
+          <strong style="font-size:15px;">年度收支结构与自身储蓄率趋势（万元）</strong>
+          <div class="sub">悬停或点击任意年份柱条查看精确明细</div>
+        </div>
+        <label style="font-size:12px;color:var(--muted);cursor:pointer;">
+          <input id="toggle-extra" type="checkbox" checked /> 计入医保生育津贴等专项收入
+        </label>
+      </div>
+      <div class="legend">
+        <span><span class="dot" style="background:var(--c1)"></span>总创收</span>
+        <span><span class="dot" style="background:var(--c2)"></span>真实消费</span>
+        <span><span class="dot" style="background:var(--c3)"></span>刚性还贷</span>
+        <span><span class="dot" style="background:var(--c4)"></span>固定沉没成本</span>
+        <span><span class="line-dot" style="background:var(--success)"></span>扣沉没后储蓄率(%)</span>
+      </div>
+      <div id="trend-chart" class="chart-box"></div>
+      <div id="trend-tip" class="tip">鼠标悬停或点击柱条查看该年度精确明细。</div>
+    </section>
+
+    <!-- Panel 2 -->
+    <section id="panel-transfer" class="card hidden">
+      <strong style="font-size:15px;">亲友互转年度净流出与累计净敞口（万元）</strong>
+      <div class="sub">自动按往来对象汇总全部年度的转出、转入与净差值</div>
+      <div id="transfer-legend" class="legend"></div>
+      <div id="transfer-chart" class="chart-box"></div>
+      <div id="transfer-cards" class="grid-3" style="margin-top:12px;"></div>
+    </section>
+
+    <!-- Panel 3 -->
+    <section id="panel-drilldown" class="card hidden">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+        <div>
+          <strong style="font-size:15px;">单年消费结构与逐月追踪钻取</strong>
+          <div class="sub">点击任意年份，同时查看该年消费类目占比与 1–12 月流水节奏</div>
+        </div>
+        <div id="year-pills" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+      </div>
+      <div id="drill-summary" class="tip" style="margin-bottom:12px;"></div>
+      <div class="grid-2">
+        <div>
+          <strong style="font-size:13px;display:block;margin-bottom:8px;">消费类目分布</strong>
+          <div id="cons-bars"></div>
+        </div>
+        <div style="overflow-x:auto;">
+          <strong style="font-size:13px;display:block;margin-bottom:8px;">逐月收支与互转节奏（元）</strong>
+          <table id="monthly-table"></table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Panel 4 -->
+    <section id="panel-health" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="grid-2">
+        <div class="card">
+          <strong style="font-size:15px;display:block;margin-bottom:10px;">自动财务健康度四维体检</strong>
+          <div id="health-bars"></div>
+        </div>
+        <div class="card">
+          <strong style="font-size:15px;">现金流安全跑道测算器</strong>
+          <div class="sub" style="margin-bottom:10px;">拖动滑块模拟不同刚性支出、生活预算与安全垫下的可支撑月数</div>
+          <div style="margin-bottom:8px;">
+            <div class="bar-head"><span style="color:var(--muted)">每月刚性支出（月供 + 固定赡养）</span><strong id="sim-rigid-val">¥8,000</strong></div>
+            <input id="sim-rigid" type="range" min="0" max="25000" step="200" value="8000" />
+          </div>
+          <div style="margin-bottom:8px;">
+            <div class="bar-head"><span style="color:var(--muted)">月均生活消费预算</span><strong id="sim-cons-val">¥4,000</strong></div>
+            <input id="sim-cons" type="range" min="1500" max="15000" step="200" value="4000" />
+          </div>
+          <div style="margin-bottom:12px;">
+            <div class="bar-head"><span style="color:var(--muted)">可用高流动性资金（活期+货基+理财）</span><strong id="sim-cash-val">¥15.00万</strong></div>
+            <input id="sim-cash" type="range" min="20000" max="600000" step="5000" value="150000" />
+          </div>
+          <div class="grid-2">
+            <div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;">
+              <div class="sub">月总预计流出</div>
+              <div id="sim-monthly" style="font-size:18px;font-weight:700;margin-top:2px;">¥12,000</div>
+            </div>
+            <div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;">
+              <div class="sub">预计安全跑道</div>
+              <div id="sim-runway" style="font-size:18px;font-weight:700;margin-top:2px;color:var(--success);">12.5 个月</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <strong style="font-size:15px;display:block;margin-bottom:10px;">通用财务健康度行动原则</strong>
+        <div class="grid-2" style="font-size:13px;">
+          <div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;">
+            <strong style="color:var(--error);">P0 · 隔离非刚性大额外部流出</strong>
+            <div class="sub" style="margin-top:4px;">单独追踪亲友互转累计净敞口，明确固定赡养月度上限，避免外部周转倒逼个人新增消费贷。</div>
+          </div>
+          <div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;">
+            <strong style="color:var(--warning);">P1 · 建立大额入账 T+1 强制隔离</strong>
+            <div class="sub" style="margin-top:4px;">年终奖、报销、津贴或大额回款 T+1 划入封闭期理财或独立储蓄账户，活期仅留 1–2 个月刚性支出水位。</div>
+          </div>
+          <div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;">
+            <strong style="color:var(--success);">P2 · 低息长贷与应急备用金平衡</strong>
+            <div class="sub" style="margin-top:4px;">现金流偏紧或空窗期切忌为了少量利差提前偿还低息长贷，优先守住 12 个月紧急备用金安全垫。</div>
+          </div>
+          <div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;">
+            <strong style="color:var(--primary);">P3 · 聚焦压缩大额弹性支出</strong>
+            <div class="sub" style="margin-top:4px;">基础衣食住行保持稳定即可，预算优化重点放在大额预付办卡、冲动网购与重复订阅项。</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const DATA = __FINANCE_DATA_JSON__;
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const PALETTE = ['var(--c5)', 'var(--c2)', 'var(--c1)', 'var(--c4)', 'var(--c3)', 'var(--c6)'];
+    function svgEl(tag, attrs = {}, text = '') {
+      const n = document.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+      if (text) n.textContent = text;
+      return n;
+    }
+    function fmtMoney(v) { return '¥' + Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+    function fmtW(v) { return (v / 10000).toFixed(2) + '万'; }
+
+    const firstY = DATA[0].year, lastY = DATA[DATA.length - 1].label;
+    document.getElementById('page-title').textContent = `Bill Doctor · 个人财务健康度与跨年趋势看板（${firstY} – ${lastY}）`;
+    document.getElementById('page-sub').textContent = `数据源：自动聚合 ${DATA.length} 个年度合并明细账 CSV · 共 ${DATA.reduce((s, d) => s + d.rowCount, 0).toLocaleString('zh-CN')} 条去重记录`;
+
+    const totInc = DATA.reduce((s, d) => s + d.income + d.extraIncome, 0);
+    const totCons = DATA.reduce((s, d) => s + d.cons, 0);
+    const totSunk = DATA.reduce((s, d) => s + d.sunk, 0);
+    const totFam = DATA.reduce((s, d) => s + d.famNet, 0);
+
+    const kpis = [
+      { t: `${DATA.length} 年累计创收（含专项）`, v: '¥' + fmtW(totInc), s: `最新周期 ${lastY}：¥${fmtW(DATA[DATA.length - 1].income)}`, c: 'var(--success)' },
+      { t: `${DATA.length} 年累计真实生活消费`, v: '¥' + fmtW(totCons), s: `占总创收 ${totInc > 0 ? (totCons / totInc * 100).toFixed(1) : '0.0'}%`, c: 'var(--success)' },
+      { t: `${DATA.length} 年累计固定沉没成本`, v: '¥' + fmtW(totSunk), s: `占总创收 ${totInc > 0 ? (totSunk / totInc * 100).toFixed(1) : '0.0'}%`, c: 'var(--c1)' },
+      { t: `${DATA.length} 年亲友互转累计净敞口`, v: (totFam >= 0 ? '+¥' : '-¥') + fmtW(Math.abs(totFam)), s: '已扣除全部转入与转出差值', c: totFam < 0 ? 'var(--error)' : 'var(--success)' }
+    ];
+    const kpiGrid = document.getElementById('kpi-grid');
+    kpis.forEach(k => {
+      const c = document.createElement('div'); c.className = 'card';
+      const t = document.createElement('div'); t.className = 'sub'; t.textContent = k.t;
+      const v = document.createElement('div'); v.className = 'kpi-val'; v.textContent = k.v;
+      if (k.c === 'var(--error)') v.style.color = k.c;
+      const s = document.createElement('div'); s.className = 'sub'; s.style.color = k.c; s.textContent = k.s;
+      c.append(t, v, s); kpiGrid.appendChild(c);
+    });
+
+    function renderTrend() {
+      const incExtra = document.getElementById('toggle-extra').checked;
+      const box = document.getElementById('trend-chart'); box.replaceChildren();
+      const W = 760, H = 260, padL = 48, padR = 46, padT = 22, padB = 34;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
+      const maxVal = Math.max(20, Math.ceil(Math.max(...DATA.map(d => (d.income + (incExtra ? d.extraIncome : 0)) / 10000)) / 10) * 10 + 6);
+      const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, style: 'width:100%;min-width:560px;height:auto;' });
+
+      const step = maxVal > 40 ? 10 : 5;
+      for (let v = 0; v <= maxVal; v += step) {
+        const y = padT + plotH - (v / maxVal) * plotH;
+        svg.appendChild(svgEl('line', { x1: padL, x2: W - padR, y1: y, y2: y, stroke: 'var(--border)', 'stroke-dasharray': v === 0 ? '' : '3,3' }));
+        svg.appendChild(svgEl('text', { x: padL - 6, y: y + 4, 'text-anchor': 'end' }, `${v}万`));
+      }
+      for (const pct of [0, 30, 60]) {
+        const y = padT + plotH - ((pct + 20) / 100) * plotH;
+        svg.appendChild(svgEl('text', { x: W - padR + 6, y: y + 4, 'text-anchor': 'start' }, `${pct}%`));
+      }
+
+      const grpW = plotW / DATA.length;
+      const barW = Math.min(14, Math.max(8, (grpW - 20) / 4));
+      const pts = [];
+
+      DATA.forEach((d, idx) => {
+        const inc = d.income + (incExtra ? d.extraIncome : 0);
+        const surplus = inc - d.debt - d.cons - d.sunk;
+        const rate = inc > 0 ? (surplus / inc * 100) : 0;
+        const cx = padL + idx * grpW + grpW / 2;
+        const g = svgEl('g', { style: 'cursor:pointer;' });
+        g.appendChild(svgEl('rect', { x: padL + idx * grpW + 2, y: padT, width: grpW - 4, height: plotH, fill: 'transparent' }));
+        [
+          { v: inc / 10000, c: 'var(--c1)' },
+          { v: d.cons / 10000, c: 'var(--c2)' },
+          { v: d.debt / 10000, c: 'var(--c3)' },
+          { v: d.sunk / 10000, c: 'var(--c4)' }
+        ].forEach((b, bi) => {
+          const bh = Math.max(2, (b.v / maxVal) * plotH);
+          const bx = cx - 2 * barW - 3 + bi * (barW + 2);
+          g.appendChild(svgEl('rect', { x: bx, y: padT + plotH - bh, width: barW, height: bh, rx: 2, fill: b.c }));
+        });
+        g.appendChild(svgEl('text', { x: cx, y: H - 10, 'text-anchor': 'middle' }, d.monthCount < 12 ? `${d.year}*` : d.year));
+        const show = () => {
+          document.getElementById('trend-tip').textContent =
+            `${d.label} ｜ 总创收 ${fmtMoney(inc)} ｜ 消费 ${fmtMoney(d.cons)} ｜ 还贷 ${fmtMoney(d.debt)} ｜ 固定沉没 ${fmtMoney(d.sunk)} ｜ 扣沉没后储蓄率 ${rate.toFixed(1)}%`;
+        };
+        g.addEventListener('mouseenter', show); g.addEventListener('click', show);
+        svg.appendChild(g);
+        const ly = padT + plotH - (Math.max(-20, Math.min(80, rate)) + 20) / 100 * plotH;
+        pts.push({ x: cx, y: ly, rate });
+      });
+
+      const pathD = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+      svg.appendChild(svgEl('path', { d: pathD, fill: 'none', stroke: 'var(--success)', 'stroke-width': 2.2 }));
+      pts.forEach(p => {
+        svg.appendChild(svgEl('circle', { cx: p.x, cy: p.y, r: 3.5, fill: 'var(--success)', stroke: 'var(--card)', 'stroke-width': 1.5 }));
+        svg.appendChild(svgEl('text', { x: p.x, y: p.y - 7, 'text-anchor': 'middle', style: 'fill:var(--success);font-weight:600;' }, `${p.rate.toFixed(0)}%`));
+      });
+      box.appendChild(svg);
+    }
+
+    function renderTransfer() {
+      const personAgg = {};
+      DATA.forEach(d => {
+        for (const [p, v] of Object.entries(d.famByPerson)) {
+          if (!personAgg[p]) personAgg[p] = { in: 0, out: 0, net: 0 };
+          personAgg[p].in += v.in; personAgg[p].out += v.out; personAgg[p].net += v.net;
+        }
+      });
+      const people = Object.keys(personAgg).sort((a, b) => personAgg[a].net - personAgg[b].net);
+
+      const leg = document.getElementById('transfer-legend'); leg.replaceChildren();
+      people.forEach((p, idx) => {
+        const sp = document.createElement('span');
+        const dt = document.createElement('span'); dt.className = 'dot'; dt.style.background = PALETTE[idx % PALETTE.length];
+        sp.append(dt, document.createTextNode(`${p}（净流出）`));
+        leg.appendChild(sp);
+      });
+      const spL = document.createElement('span');
+      const ld = document.createElement('span'); ld.className = 'line-dot'; ld.style.background = 'var(--error)';
+      spL.append(ld, document.createTextNode('多年累计净敞口'));
+      leg.appendChild(spL);
+
+      const box = document.getElementById('transfer-chart'); box.replaceChildren();
+      const W = 760, H = 250, padL = 48, padR = 56, padT = 22, padB = 34;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
+
+      let maxBar = 20, cumMax = 20, running = 0;
+      DATA.forEach(d => {
+        const yearOut = people.reduce((s, p) => s + Math.max(0, -(d.famByPerson[p]?.net || 0)) / 10000, 0);
+        if (yearOut + 8 > maxBar) maxBar = Math.ceil((yearOut + 8) / 10) * 10;
+        running += (-d.famNet) / 10000;
+        if (running > cumMax) cumMax = running;
+      });
+      const maxCum = Math.max(20, Math.ceil((cumMax + 15) / 20) * 20);
+      const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, style: 'width:100%;min-width:560px;height:auto;' });
+
+      const step = maxBar > 40 ? 20 : 10;
+      for (let v = 0; v <= maxBar; v += step) {
+        const y = padT + plotH - (v / maxBar) * plotH;
+        svg.appendChild(svgEl('line', { x1: padL, x2: W - padR, y1: y, y2: y, stroke: 'var(--border)', 'stroke-dasharray': v === 0 ? '' : '3,3' }));
+        svg.appendChild(svgEl('text', { x: padL - 6, y: y + 4, 'text-anchor': 'end' }, `${v}万`));
+      }
+      for (const cv of [0, Math.round(maxCum / 2), maxCum]) {
+        const y = padT + plotH - (cv / maxCum) * plotH;
+        svg.appendChild(svgEl('text', { x: W - padR + 6, y: y + 4, 'text-anchor': 'start', style: 'fill:var(--error)' }, `-${cv}万`));
+      }
+
+      const grpW = plotW / DATA.length;
+      let cum = 0;
+      const pts = [];
+      DATA.forEach((d, idx) => {
+        const cx = padL + idx * grpW + grpW / 2;
+        cum += (-d.famNet) / 10000;
+        const bw = 24;
+        let accH = 0;
+        people.forEach((p, pi) => {
+          const v = Math.max(0, -(d.famByPerson[p]?.net || 0)) / 10000;
+          if (v > 0) {
+            const h = (v / maxBar) * plotH;
+            svg.appendChild(svgEl('rect', { x: cx - bw / 2, y: padT + plotH - accH - h, width: bw, height: h, rx: 2, fill: PALETTE[pi % PALETTE.length] }));
+            accH += h;
+          }
+        });
+        if (d.loan > 0) {
+          svg.appendChild(svgEl('text', { x: cx, y: padT + plotH - accH - 6, 'text-anchor': 'middle', style: 'fill:var(--warning);font-weight:600;' }, `借${(d.loan/10000).toFixed(0)}万`));
+        }
+        svg.appendChild(svgEl('text', { x: cx, y: H - 10, 'text-anchor': 'middle' }, d.monthCount < 12 ? `${d.year}*` : d.year));
+        pts.push({ x: cx, y: padT + plotH - (Math.max(0, cum) / maxCum) * plotH, cum });
+      });
+
+      const pathD = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+      svg.appendChild(svgEl('path', { d: pathD, fill: 'none', stroke: 'var(--error)', 'stroke-width': 2.2 }));
+      pts.forEach((p, i) => {
+        svg.appendChild(svgEl('circle', { cx: p.x, cy: p.y, r: 3.5, fill: 'var(--error)', stroke: 'var(--card)', 'stroke-width': 1.5 }));
+        if (i === pts.length - 1 || (pts.length >= 4 && i === Math.floor(pts.length / 2))) {
+          svg.appendChild(svgEl('text', { x: p.x, y: p.y - 8, 'text-anchor': 'middle', style: 'fill:var(--error);font-weight:600;' }, `-${p.cum.toFixed(0)}万`));
+        }
+      });
+      box.appendChild(svg);
+
+      const cards = document.getElementById('transfer-cards'); cards.replaceChildren();
+      people.forEach(name => {
+        const v = personAgg[name];
+        const div = document.createElement('div');
+        div.style.cssText = 'background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;font-size:12px;';
+        const h = document.createElement('div'); h.className = 'sub'; h.textContent = `${name}（${DATA.length} 年累计对账）`;
+        const b = document.createElement('div'); b.style.cssText = 'font-weight:600;margin-top:4px;'; b.textContent = `转出 ${fmtW(v.out)} ｜ 转入 ${fmtW(v.in)}`;
+        const n = document.createElement('div'); n.style.cssText = 'font-family:monospace;margin-top:2px;font-weight:600;';
+        n.style.color = v.net < 0 ? 'var(--error)' : 'var(--success)';
+        n.textContent = `净敞口：${v.net >= 0 ? '+' : '-'}${fmtW(Math.abs(v.net))}`;
+        div.append(h, b, n); cards.appendChild(div);
+      });
+    }
+
+    let curYear = DATA[DATA.length - 1].year;
+    function renderDrilldown() {
+      const pills = document.getElementById('year-pills'); pills.replaceChildren();
+      DATA.forEach(d => {
+        const b = document.createElement('button');
+        b.className = 'pill' + (d.year === curYear ? ' active' : '');
+        b.textContent = d.label;
+        b.addEventListener('click', () => { curYear = d.year; renderDrilldown(); });
+        pills.appendChild(b);
+      });
+
+      const d = DATA.find(x => x.year === curYear);
+      document.getElementById('drill-summary').textContent =
+        `${d.label}（${d.dateMin} ~ ${d.dateMax}）｜ 主业收入 ${fmtMoney(d.income)} ｜ 真实消费 ${fmtMoney(d.cons)}（月均 ${fmtMoney(d.cons / d.monthCount)}）｜ 固定沉没 ${fmtMoney(d.sunk)} ｜ 亲友互转净额 ${d.famNet >= 0 ? '+' : ''}${fmtMoney(d.famNet)}`;
+
+      const bars = document.getElementById('cons-bars'); bars.replaceChildren();
+      const maxAmt = d.consByCat.length ? d.consByCat[0][1] : 1;
+      const cp = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)'];
+      d.consByCat.forEach(([name, amt], i) => {
+        const row = document.createElement('div'); row.className = 'bar-row';
+        const head = document.createElement('div'); head.className = 'bar-head';
+        const l = document.createElement('span'); l.textContent = name;
+        const r = document.createElement('span'); r.style.color = 'var(--muted)'; r.textContent = `${fmtMoney(amt)} (${d.cons > 0 ? (amt / d.cons * 100).toFixed(1) : '0.0'}%)`;
+        head.append(l, r);
+        const tr = document.createElement('div'); tr.className = 'track';
+        const fl = document.createElement('div'); fl.className = 'fill';
+        fl.style.width = `${Math.max(2, amt / maxAmt * 100).toFixed(1)}%`;
+        fl.style.background = cp[i % cp.length];
+        tr.appendChild(fl); row.append(head, tr); bars.appendChild(row);
+      });
+
+      const tbl = document.getElementById('monthly-table'); tbl.replaceChildren();
+      const thead = document.createElement('thead');
+      const htr = document.createElement('tr');
+      ['月份', '主业收入', '刚性月供', '真实消费', '固定沉没', '亲友互转净'].forEach(t => {
+        const th = document.createElement('th'); th.textContent = t; htr.appendChild(th);
+      });
+      thead.appendChild(htr);
+      const tbody = document.createElement('tbody');
+      d.monthly.forEach(m => {
+        const tr = document.createElement('tr');
+        [
+          m.month,
+          m.income.toLocaleString('zh-CN', { maximumFractionDigits: 0 }),
+          m.debt.toLocaleString('zh-CN', { maximumFractionDigits: 0 }),
+          m.cons.toLocaleString('zh-CN', { maximumFractionDigits: 0 }),
+          m.sunk.toLocaleString('zh-CN', { maximumFractionDigits: 0 }),
+          (m.fam >= 0 ? '+' : '') + m.fam.toLocaleString('zh-CN', { maximumFractionDigits: 0 })
+        ].forEach(val => {
+          const td = document.createElement('td'); td.textContent = val; tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+      tbl.append(thead, tbody);
+    }
+
+    function renderHealth() {
+      const latest = DATA[DATA.length - 1];
+      const latestInc = latest.income + latest.extraIncome;
+      const consRatio = latestInc > 0 ? latest.cons / latestInc : 0;
+      const debtRatio = latestInc > 0 ? latest.debt / latestInc : 0;
+      const savRate = latestInc > 0 ? (latestInc - latest.debt - latest.cons - latest.sunk) / latestInc : 0;
+      const famRatio = totInc > 0 ? Math.max(0, -totFam) / totInc : 0;
+
+      const sCons = Math.round(Math.max(40, Math.min(98, 100 - consRatio * 80)));
+      const sSav = Math.round(Math.max(30, Math.min(98, 40 + savRate * 100)));
+      const sDebt = Math.round(Math.max(35, Math.min(98, 100 - debtRatio * 100)));
+      const sFam = Math.round(Math.max(25, Math.min(98, 100 - famRatio * 90)));
+      const grade = s => s >= 90 ? 'A' : (s >= 80 ? 'A-' : (s >= 70 ? 'B+' : (s >= 55 ? 'B-' : '预警')));
+      const col = s => s >= 80 ? 'var(--success)' : (s >= 60 ? 'var(--warning)' : 'var(--error)');
+
+      const items = [
+        { name: '消费自律度（最新周期消费/收入）', score: sCons, d: `最新周期消费占比 ${(consRatio*100).toFixed(1)}%，历史平均 ${(totCons/totInc*100).toFixed(1)}%` },
+        { name: '自身储蓄能力（扣固定沉没后）', score: sSav, d: `最新周期扣沉没后储蓄率 ${(savRate*100).toFixed(1)}%` },
+        { name: '偿债负担健康度（还贷/收入）', score: sDebt, d: `最新周期刚性还贷占比 ${(debtRatio*100).toFixed(1)}%` },
+        { name: '亲友互转敞口控制（累计净敞口/总创收）', score: sFam, d: `累计亲友互转净敞口占总创收 ${(famRatio*100).toFixed(1)}%` }
+      ];
+      const box = document.getElementById('health-bars'); box.replaceChildren();
+      items.forEach(it => {
+        const row = document.createElement('div'); row.className = 'bar-row';
+        const h = document.createElement('div'); h.className = 'bar-head';
+        const l = document.createElement('strong'); l.textContent = it.name;
+        const r = document.createElement('strong'); r.style.color = col(it.score); r.textContent = `${it.score}/100 (${grade(it.score)})`;
+        h.append(l, r);
+        const tr = document.createElement('div'); tr.className = 'track';
+        const fl = document.createElement('div'); fl.className = 'fill'; fl.style.width = `${it.score}%`; fl.style.background = col(it.score);
+        tr.appendChild(fl);
+        const desc = document.createElement('div'); desc.className = 'sub'; desc.style.marginTop = '3px'; desc.textContent = it.d;
+        row.append(h, tr, desc); box.appendChild(row);
+      });
+
+      // 自动用最新周期月均消费初始化跑道测算器
+      const avgCons = Math.round((latest.cons / latest.monthCount) / 200) * 200;
+      const avgSunk = Math.round((latest.sunk / latest.monthCount) / 200) * 200;
+      const avgDebt = Math.round((latest.debt / latest.monthCount) / 200) * 200;
+      document.getElementById('sim-cons').value = Math.min(15000, Math.max(1500, avgCons));
+      document.getElementById('sim-rigid').value = Math.min(25000, Math.max(0, avgDebt + avgSunk));
+    }
+
+    function updateSim() {
+      const rigid = Number(document.getElementById('sim-rigid').value);
+      const cons = Number(document.getElementById('sim-cons').value);
+      const cash = Number(document.getElementById('sim-cash').value);
+      const monthly = rigid + cons;
+      const rw = monthly > 0 ? cash / monthly : 0;
+      document.getElementById('sim-rigid-val').textContent = `¥${rigid.toLocaleString('zh-CN')} / 月`;
+      document.getElementById('sim-cons-val').textContent = `¥${cons.toLocaleString('zh-CN')} / 月`;
+      document.getElementById('sim-cash-val').textContent = `¥${(cash / 10000).toFixed(2)}万`;
+      document.getElementById('sim-monthly').textContent = `¥${monthly.toLocaleString('zh-CN')}`;
+      const elRw = document.getElementById('sim-runway');
+      elRw.textContent = `${rw.toFixed(1)} 个月`;
+      elRw.style.color = rw >= 12 ? 'var(--success)' : (rw >= 9 ? 'var(--warning)' : 'var(--error)');
+    }
+
+    document.querySelectorAll('.btn[data-tab]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const t = btn.dataset.tab;
+        document.querySelectorAll('.btn[data-tab]').forEach(b => b.classList.toggle('active', b === btn));
+        ['trend', 'transfer', 'drilldown', 'health'].forEach(id => {
+          document.getElementById(`panel-${id}`).classList.toggle('hidden', id !== t);
+        });
+      });
+    });
+    document.getElementById('toggle-extra').addEventListener('change', renderTrend);
+    document.getElementById('sim-rigid').addEventListener('input', updateSim);
+    document.getElementById('sim-cons').addEventListener('input', updateSim);
+    document.getElementById('sim-cash').addEventListener('input', updateSim);
+
+    renderTrend(); renderTransfer(); renderDrilldown(); renderHealth(); updateSim();
+  </script>
+</body>
+</html>
+"""
+
+
+def main():
+    """扫描目标目录所有年度明细账 CSV 并生成自包含离线交互式 Dashboard HTML。"""
+    parser = argparse.ArgumentParser(description='Bill Doctor：生成离线个人财务健康度 Dashboard HTML')
+    parser.add_argument('--root', default=os.getcwd(),
+                        help='存放 合并财务明细账_YYYY.csv 的数据目录（默认当前工作目录）')
+    parser.add_argument('--out', default=None, help='输出 HTML 路径（默认 <root>/finance_dashboard.html）')
+    args = parser.parse_args()
+
+    out_path = args.out or os.path.join(args.root, 'finance_dashboard.html')
+    csv_list = _discover_yearly_csvs(args.root)
+    if not csv_list:
+        raise FileNotFoundError(f"未在 {args.root} 找到任何 合并财务明细账_YYYY.csv 文件")
+
+    data = [_aggregate_year(y, p) for y, p in csv_list]
+    payload = json.dumps(data, ensure_ascii=False)
+    html = HTML_TEMPLATE.replace('__FINANCE_DATA_JSON__', payload)
+
+    with open(out_path, 'w', encoding='utf-8') as f:
+        f.write(html)
+    print(f"已生成离线 Dashboard: {out_path}（聚合 {len(data)} 个年度：{[d['label'] for d in data]}）")
+
+
+if __name__ == '__main__':
+    main()

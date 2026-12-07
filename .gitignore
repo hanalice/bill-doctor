@@ -1,0 +1,20 @@
+# 个人原始敏感账单目录与文件
+账单流水*/
+*.pdf
+*.xlsx
+*.xls
+
+# 个人真实配置与生成的个人财务产物
+config/rules.json
+合并财务明细账_*.csv
+个人财务状况诊断报告_*.md
+年度财务健康度与跨年对比报告.md
+finance_dashboard.html
+.privacy_blocklist
+
+# Python 与系统临时文件
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+~$*
