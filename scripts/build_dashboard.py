@@ -292,25 +292,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       </div>
 
       <div class="card">
-        <strong style="font-size:15px;display:block;margin-bottom:10px;">通用财务健康度行动原则</strong>
-        <div class="grid-2" style="font-size:13px;">
-          <div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;">
-            <strong style="color:var(--error);">P0 · 隔离非刚性大额外部流出</strong>
-            <div class="sub" style="margin-top:4px;">单独追踪亲友互转累计净敞口，明确固定赡养月度上限，避免外部周转倒逼个人新增消费贷。</div>
-          </div>
-          <div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;">
-            <strong style="color:var(--warning);">P1 · 建立大额入账 T+1 强制隔离</strong>
-            <div class="sub" style="margin-top:4px;">年终奖、报销、津贴或大额回款 T+1 划入封闭期理财或独立储蓄账户，活期仅留 1–2 个月刚性支出水位。</div>
-          </div>
-          <div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;">
-            <strong style="color:var(--success);">P2 · 低息长贷与应急备用金平衡</strong>
-            <div class="sub" style="margin-top:4px;">现金流偏紧或空窗期切忌为了少量利差提前偿还低息长贷，优先守住 12 个月紧急备用金安全垫。</div>
-          </div>
-          <div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;">
-            <strong style="color:var(--primary);">P3 · 聚焦压缩大额弹性支出</strong>
-            <div class="sub" style="margin-top:4px;">基础衣食住行保持稳定即可，预算优化重点放在大额预付办卡、冲动网购与重复订阅项。</div>
-          </div>
-        </div>
+        <strong style="font-size:15px;display:block;margin-bottom:10px;">数据驱动行动建议（按当前短板自动排序 P0 → P3）</strong>
+        <div id="health-actions" class="grid-2" style="font-size:13px;"></div>
       </div>
     </section>
   </div>
@@ -596,6 +579,67 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         tr.appendChild(fl);
         const desc = document.createElement('div'); desc.className = 'sub'; desc.style.marginTop = '3px'; desc.textContent = it.d;
         row.append(h, tr, desc); box.appendChild(row);
+      });
+
+      // 基于四维真实指标动态生成行动建议，按得分从低到高排序为 P0 → P3
+      const topCat = latest.consByCat[0] || ['日常消费', 0];
+      const latestSav = latestInc - latest.debt - latest.cons - latest.sunk;
+      const avgDebtVal = latest.debt / latest.monthCount;
+      const famOutNet = Math.max(0, -totFam);
+
+      const actionCandidates = [
+        {
+          score: sCons,
+          title: consRatio >= 0.45 ? '压降核心消费占比' : (consRatio >= 0.30 ? '稳住消费节奏与弹性支出' : '保持自律消费结构'),
+          desc: consRatio >= 0.45
+            ? `最新周期消费占收入 ${(consRatio*100).toFixed(1)}%（偏高），第一大支出为「${topCat[0]}」（${fmtW(topCat[1])}），建议为该类目设立月度预算上限并复查大额弹性支出。`
+            : (consRatio >= 0.30
+              ? `最新周期消费占收入 ${(consRatio*100).toFixed(1)}%（处于合理区间），第一大类目为「${topCat[0]}」（${fmtW(topCat[1])}），重点防冲动网购与重复订阅即可。`
+              : `最新周期消费仅占收入 ${(consRatio*100).toFixed(1)}%（自律度优秀），第一大类目为「${topCat[0]}」（${fmtW(topCat[1])}），维持当前节奏即可。`)
+        },
+        {
+          score: sSav,
+          title: savRate < 0.20 ? '抬升真实储蓄率并隔离大额入账' : (savRate < 0.35 ? '巩固储蓄率与资金分层' : '强化超额结余的稳健配置'),
+          desc: savRate < 0.20
+            ? `最新周期扣沉没后储蓄率仅 ${(savRate*100).toFixed(1)}%（结余 ${fmtW(latestSav)}），建议年终奖/报销 T+1 强制划入独立储蓄账户，先筑牢 12 个月备用金。`
+            : (savRate < 0.35
+              ? `最新周期扣沉没后储蓄率 ${(savRate*100).toFixed(1)}%（结余 ${fmtW(latestSav)}），建议大额入账 T+1 隔离留存，活期仅留 1–2 个月刚性支出水位。`
+              : `最新周期扣沉没后储蓄率达 ${(savRate*100).toFixed(1)}%（结余 ${fmtW(latestSav)}），造血能力很强，超出 12 个月安全垫的部分可按风险偏好分层配置。`)
+        },
+        {
+          score: sDebt,
+          title: debtRatio >= 0.30 ? '缓释刚性偿债压力' : (debtRatio > 0 ? '平衡还贷节奏与安全垫' : '保持零刚性负债优势'),
+          desc: debtRatio >= 0.30
+            ? `最新周期还贷占收入 ${(debtRatio*100).toFixed(1)}%（月均 ${fmtMoney(avgDebtVal)}），压力偏高；务必守住 12 个月备用金跑道，严控新增消费贷并优先置换高息短债。`
+            : (debtRatio > 0
+              ? `最新周期还贷占收入 ${(debtRatio*100).toFixed(1)}%（月均 ${fmtMoney(avgDebtVal)}），负担可控；低息长贷无需急于提前还清，优先确保高流动性备用金充足。`
+              : `最新周期无刚性还贷支出，现金流抗风险弹性极佳，继续保持零高息负债并将月度结余转化为生息资产。`)
+        },
+        {
+          score: sFam,
+          title: famRatio >= 0.15 ? '收紧亲友互转累计敞口' : (famRatio > 0 ? '跟踪亲友往来小额垫付' : '保持亲友往来账目清晰'),
+          desc: famRatio >= 0.15
+            ? `跨年累计亲友互转净流出 ${fmtW(famOutNet)}（占总创收 ${(famRatio*100).toFixed(1)}%），建议单独追踪回款计划并设定转出上限，避免挤占个人备用金。`
+            : (famRatio > 0
+              ? `跨年累计亲友互转净流出 ${fmtW(famOutNet)}（占总创收 ${(famRatio*100).toFixed(1)}%），敞口可控，保持清晰记账与定期对账即可。`
+              : `跨年亲友往来无净流出敞口，外部资金风险可控；固定赡养等沉没支出（最新周期 ${fmtW(latest.sunk)}）按预算平稳执行即可。`)
+        }
+      ];
+
+      actionCandidates.sort((a, b) => a.score - b.score);
+      const actBox = document.getElementById('health-actions'); actBox.replaceChildren();
+      actionCandidates.forEach((act, idx) => {
+        const card = document.createElement('div');
+        card.style.cssText = 'background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;';
+        const title = document.createElement('strong');
+        title.style.color = col(act.score);
+        title.textContent = `P${idx} · ${act.title}`;
+        const sub = document.createElement('div');
+        sub.className = 'sub';
+        sub.style.marginTop = '4px';
+        sub.textContent = act.desc;
+        card.append(title, sub);
+        actBox.appendChild(card);
       });
 
       // 自动用最新周期月均消费初始化跑道测算器
