@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Git pre-commit 钩子：提交前自动执行隐私防泄密检查，不通过则阻止提交。
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+
+if ! bash "$REPO_ROOT/scripts/check_privacy.sh"; then
+  cat >&2 <<'EOF'
+
+============================================================
+[pre-commit 已阻止本次提交] 隐私防泄密检查未通过！
+============================================================
+请按以下步骤排查后再重新提交：
+  1. 若误暂存了个人账单、真实 config/rules.json、诊断报告或看板文件，
+     请执行以下命令移出暂存区（不会删除本地文件）：
+       git reset HEAD <敏感文件路径>
+  2. 若命中了本地 .privacy_blocklist 中的敏感词，请检查改动内容：
+       git diff --cached
+  3. 确认已清理干净后，可手动复核：
+       bash scripts/check_privacy.sh
+============================================================
+EOF
+  exit 1
+fi

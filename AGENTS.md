@@ -1,6 +1,6 @@
 # Bill Doctor · AI Agent 协作指南
 
-本仓库是开源个人财务诊断工具 **Bill Doctor（账单医生）**，支持所有主流 AI 编程工具（Antigravity、Claude Code、Cursor、Codex）。
+本仓库是开源个人年度财务诊断工具 **Bill Doctor（账单医生）**，支持主流 AI 编程工具（Antigravity、Claude Code、Cursor、Codex）。
 
 ## 内置双 Skill 分工
 
@@ -11,7 +11,19 @@
    * 触发时机：用户需要对比两年及以上财务趋势、消费迁移与健康度评级。
    * 核心规则：全局唯一维护 `年度财务健康度与跨年对比报告.md` 与离线 `finance_dashboard.html`。
 
+## 核心目录索引
+
+* `config/rules.example.json`：开箱即用的脱敏分类与归属规则模板（本地真实规则为被忽略的 `config/rules.json`）。
+* `scripts/run_analysis.py`：四账合一主 CLI（支持 `--merge-existing` 区间幂等合并）。
+* `scripts/finance_pipeline/`：多源账单解析器（`parsers.py`）与去重/分类/统计引擎（`engine.py`）。
+* `scripts/compare_years.py`：多年度财务指标与消费迁移汇总脚本。
+* `scripts/build_dashboard.py`：离线零依赖交互式 HTML Dashboard 生成器。
+* `scripts/check_privacy.sh`：隐私防泄密检查脚本（默认扫描暂存区，`--all` 扫描全仓库）。
+* `.githooks/pre-commit` & `.github/workflows/privacy-check.yml`：本地提交前与远端 CI 双重隐私门禁。
+* `docs/CLI.md`：命令行脚本完整参数与典型场景参考手册。
+* `docs/CONTRIBUTING.md`：开源贡献指南与隐私安全规范。
+
 ## 隐私红线
 
 * 本开源仓库严禁提交任何真实个人账单（`.pdf`/`.xlsx`/`.csv`）、真实 `config/rules.json`、个人诊断报告或生成的 `finance_dashboard.html`。
-* 提交前务必运行 `bash scripts/check_privacy.sh`。
+* 仓库已配置 `.githooks/pre-commit` 与 GitHub Actions 双重隐私门禁；若本地未启用 `git config core.hooksPath .githooks`，提交前请先启用或运行 `bash scripts/check_privacy.sh`。

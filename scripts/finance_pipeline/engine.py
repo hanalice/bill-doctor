@@ -1,16 +1,122 @@
 """四账合一清洗、跨账单去重、规则分类与结构化统计引擎。"""
 
+import copy
 import csv
 import json
+import os
 from collections import defaultdict
 from datetime import datetime
 from decimal import Decimal
 
 
+# 个人隐私/专属配置键：存在继承时完全以子配置为准，绝不从基座示例继承
+_PERSONAL_OVERRIDE_KEYS = (
+    'owner',
+    'primary_income',
+    'sunk_cost_people',
+    'family_transfer_people',
+    'other_income_counterparties',
+    'gift_allowance_keywords',
+    'suspect_merchant_keywords',
+    'manual_overrides',
+)
+
+# 顶层通用词库列表：继承时做保序去重并集
+_UNION_LIST_KEYS = (
+    'internal_transfer_keywords',
+    'other_income_summaries',
+    'cmb_ignore_summaries',
+    'cmb_known_summaries',
+)
+
+# 嵌套字典内的通用词库列表：继承时按子键做保序去重并集
+_UNION_NESTED_LIST_KEYS = (
+    'investment_keywords',
+    'debt_repay_keywords',
+    'credit_repay_keywords',
+)
+
+
+def _union_list(base_list, extra_list):
+    """对两个列表做保序去重并集。"""
+    seen = set()
+    out = []
+    for item in list(base_list or []) + list(extra_list or []):
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def _merge_consumption_rules(base_rules, extra_rules):
+    """以基座消费规则顺序为底，将子配置中同名 cat1 的关键词并集追加，新 cat1 追加至末尾。"""
+    merged = [copy.deepcopy(r) for r in (base_rules or [])]
+    idx_by_cat1 = {r['cat1']: i for i, r in enumerate(merged)}
+    for er in (extra_rules or []):
+        c1 = er['cat1']
+        if c1 in idx_by_cat1:
+            target = merged[idx_by_cat1[c1]]
+            for lk in ('keywords', 'exact_categories', 'exact_counterparties'):
+                if lk in er or lk in target:
+                    target[lk] = _union_list(target.get(lk, []), er.get(lk, []))
+            if er.get('case_insensitive'):
+                target['case_insensitive'] = True
+        else:
+            merged.append(copy.deepcopy(er))
+            idx_by_cat1[c1] = len(merged) - 1
+    return merged
+
+
+def _merge_rules(base, override):
+    """将基座规则与个人子配置安全合并：隐私段全覆写，通用词库与消费大类做去重并集。"""
+    result = copy.deepcopy(base)
+    for k in _PERSONAL_OVERRIDE_KEYS:
+        if k in override:
+            result[k] = copy.deepcopy(override[k])
+    for k in _UNION_LIST_KEYS:
+        if k in override:
+            result[k] = _union_list(result.get(k, []), override[k])
+    for k in _UNION_NESTED_LIST_KEYS:
+        if k in override:
+            merged_sub = copy.deepcopy(result.get(k, {}))
+            for sub_k, sub_v in override[k].items():
+                if isinstance(sub_v, list):
+                    merged_sub[sub_k] = _union_list(merged_sub.get(sub_k, []), sub_v)
+                else:
+                    merged_sub[sub_k] = copy.deepcopy(sub_v)
+            result[k] = merged_sub
+    if 'consumption_rules' in override:
+        result['consumption_rules'] = _merge_consumption_rules(
+            result.get('consumption_rules', []), override['consumption_rules']
+        )
+    # 其余自定义扩展键直接保留
+    for k, v in override.items():
+        if k not in result and k != 'extends':
+            result[k] = copy.deepcopy(v)
+    result.pop('extends', None)
+    return result
+
+
 def load_rules(config_path):
-    """加载个人财务分类与归属规则配置 JSON。"""
+    """加载个人财务分类与归属规则配置 JSON，支持通过 extends 继承 bill-doctor 通用基座。"""
     with open(config_path, 'r', encoding='utf-8') as f:
-        return json.load(f)
+        cfg = json.load(f)
+
+    extends = cfg.get('extends')
+    if not extends:
+        return cfg
+
+    if extends == 'base':
+        # 自动定位 engine.py 所在开源仓库根目录下的 config/rules.example.json
+        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+        base_path = os.path.join(repo_root, 'config', 'rules.example.json')
+    else:
+        base_path = extends if os.path.isabs(extends) else os.path.normpath(
+            os.path.join(os.path.dirname(os.path.abspath(config_path)), extends)
+        )
+
+    base_cfg = load_rules(base_path)
+    return _merge_rules(base_cfg, cfg)
 
 
 def _in_range(date_str, start_date=None, end_date=None):
@@ -184,7 +290,10 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
             if '退款' in r['status']:
                 cat1, _ = classify_consumption(rules, '微信', r['category'], r['counterparty'], r['item'], r['remark'])
                 if r['counterparty'] == '/' and '转账' in r['item']:
-                    cat1 = '人情与零星转账'
+                    cat1 = next(
+                        (cr['cat1'] for cr in rules.get('consumption_rules', []) if '微信转账' in cr.get('exact_counterparties', [])),
+                        '转账'
+                    )
                 unified.append({
                     'source': '微信', 'date': r['date'], 'month': r['month'],
                     'cat1': cat1, 'cat2': '退款冲销(微信)', 'direction': '退款',

@@ -1,0 +1,25 @@
+name: Privacy & Sanity Check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  privacy-check:
+    name: 隐私防泄密与基础语法门禁
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run privacy check on all tracked files
+        run: bash scripts/check_privacy.sh --all
+
+      - name: Validate rules.example.json syntax
+        run: python3 -m json.tool config/rules.example.json > /dev/null
+
+      - name: Check Python scripts syntax
+        run: python3 -m py_compile scripts/*.py scripts/finance_pipeline/*.py
