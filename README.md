@@ -119,6 +119,7 @@ python3 scripts/build_dashboard.py
 
 ## 进阶文档与参与贡献
 
+* **指标口径、评分模型与 FAQ**：[docs/METRICS_AND_FAQ.md](docs/METRICS_AND_FAQ.md)（解释为何拆解创收/真实消费/沉没成本/亲友互转、与竞品差异、Dashboard 四维评分与安全跑道公式）
 * **命令行与参数完整手册**：[docs/CLI.md](docs/CLI.md)（含全部脚本参数表、季度 `--merge-existing` 追加与看板自定义路径用法）
 * **参与贡献与隐私规范**：[docs/CONTRIBUTING.md](docs/CONTRIBUTING.md)（欢迎新增银行解析器、扩充通用词库与优化看板；含物理隔离与双重隐私门禁说明）
 * **安全与隐私承诺**：[SECURITY.md](SECURITY.md) · **版本变更记录**：[CHANGELOG.md](CHANGELOG.md)

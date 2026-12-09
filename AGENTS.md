@@ -20,6 +20,7 @@
 * `scripts/build_dashboard.py`：离线零依赖交互式 HTML Dashboard 生成器。
 * `scripts/check_privacy.sh`：隐私防泄密检查脚本（默认扫描暂存区，`--all` 扫描全仓库）。
 * `.githooks/pre-commit` & `.github/workflows/privacy-check.yml`：本地提交前与远端 CI 双重隐私门禁。
+* `docs/METRICS_AND_FAQ.md`：核心财务归属口径、与竞品差异、Dashboard 四维健康度/跑道公式与常见 Q&A。
 * `docs/CLI.md`：命令行脚本完整参数与典型场景参考手册。
 * `docs/CONTRIBUTING.md`：开源贡献指南与隐私安全规范。
 
