@@ -1,5 +1,10 @@
 # Bill Doctor（账单医生）
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Unit Tests](https://github.com/hanalice/bill-doctor/actions/workflows/test.yml/badge.svg)](https://github.com/hanalice/bill-doctor/actions/workflows/test.yml)
+[![Privacy Guard](https://github.com/hanalice/bill-doctor/actions/workflows/privacy-check.yml/badge.svg)](https://github.com/hanalice/bill-doctor/actions/workflows/privacy-check.yml)
+[![Release](https://img.shields.io/github/v/release/hanalice/bill-doctor?include_prereleases)](https://github.com/hanalice/bill-doctor/releases)
+
 > **100% 本地离线 · 确定性 Python 校验 + AI 对话式洗账 · 个人财务全景诊断与跨年趋势看板**
 
 将杂乱的 **招商银行借记卡 PDF + 招行信用卡月度 PDF + 支付宝 CSV + 微信支付 XLSX** 四账合一，自动完成分币种余额勾稽（0 误差）、跨账单去重、规则分类与单笔人工覆写，输出标准 13 列年度明细账、深度财务诊断报告与完全离线的交互式 HTML Dashboard。
@@ -35,8 +40,17 @@
 ```bash
 git clone https://github.com/hanalice/bill-doctor.git
 cd bill-doctor
-pip install PyPDF2
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
 ```
+
+> **10 秒零隐私体验 Demo**（无需准备真实账单，直接用仓库内置的 100% 虚构脱敏样例跑通全流程与离线看板）：
+> ```bash
+> mkdir -p examples/output
+> python3 scripts/run_analysis.py --bill-dir examples/demo-2025 --config examples/demo-2025/rules.demo.json --start-date 2025-01-01 --end-date 2025-06-30 --out-csv examples/output/合并财务明细账_2025.csv
+> python3 scripts/build_dashboard.py --root examples/output --out examples/output/finance_dashboard.html
+> ```
+> 完成后用浏览器打开 `examples/output/finance_dashboard.html` 即可交互体验。
 
 ### 第 2 步：准备个人规则与原始账单（默认被 `.gitignore` 忽略）
 
@@ -107,6 +121,14 @@ python3 scripts/build_dashboard.py
 
 * **命令行与参数完整手册**：[docs/CLI.md](docs/CLI.md)（含全部脚本参数表、季度 `--merge-existing` 追加与看板自定义路径用法）
 * **参与贡献与隐私规范**：[docs/CONTRIBUTING.md](docs/CONTRIBUTING.md)（欢迎新增银行解析器、扩充通用词库与优化看板；含物理隔离与双重隐私门禁说明）
+* **安全与隐私承诺**：[SECURITY.md](SECURITY.md) · **版本变更记录**：[CHANGELOG.md](CHANGELOG.md)
+
+---
+
+## Roadmap
+
+- [ ] **中国建设银行（CCB）账单适配**：支持建行借记卡 / 信用卡流水解析与跨账单去重
+- [ ] 更多主流银行与支付渠道适配器（欢迎在 [GitHub Discussions](https://github.com/hanalice/bill-doctor/discussions) 留言投票你最希望优先支持的银行，或通过 Issue 模板提交脱敏表头样例）
 
 ---
 

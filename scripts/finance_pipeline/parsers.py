@@ -7,12 +7,12 @@ import zipfile
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 from decimal import Decimal
-import PyPDF2
+from pypdf import PdfReader
 
 
 def parse_cmb_pdf(path, known_summaries):
     """解析招商银行借记卡交易流水 PDF，并执行逐笔余额勾稽校验。"""
-    reader = PyPDF2.PdfReader(path)
+    reader = PdfReader(path)
     records = []
     tx_re = re.compile(
         r'^(\d{4}-\d{2}-\d{2})\s+(CNY|USD|HKD)\s+(-?[\d,]+\.\d{2})\s+(-?[\d,]+\.\d{2})\s+(.*)$'
@@ -125,7 +125,7 @@ def parse_cc_pdf(path):
     stmt_year, stmt_month = int(m_fn.group(1)), int(m_fn.group(2))
     stmt_ym = f"{stmt_year}-{stmt_month:02d}"
 
-    reader = PyPDF2.PdfReader(path)
+    reader = PdfReader(path)
     full_text = '\n'.join(p.extract_text() or '' for p in reader.pages)
 
     tx_re = re.compile(

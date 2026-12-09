@@ -12,9 +12,14 @@ config/rules.json
 finance_dashboard.html
 .privacy_blocklist
 
-# Python 与系统临时文件
+# Python 虚拟环境与系统临时文件
+.venv/
+venv/
 __pycache__/
 *.pyc
 .DS_Store
 Thumbs.db
 ~$*
+
+# 本地 Demo 运行临时输出
+examples/output/

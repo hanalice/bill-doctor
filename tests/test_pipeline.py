@@ -1,0 +1,176 @@
+"""Bill Doctor 核心流水线单元测试（仅使用 Python 标准库 unittest）。"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from finance_pipeline.engine import load_rules, merge_four_way, summarize  # noqa: E402
+from finance_pipeline.parsers import PdfReader, parse_alipay_csv  # noqa: E402
+import run_analysis  # noqa: E402
+
+
+class TestBillDoctorPipeline(unittest.TestCase):
+    """验证规则继承、账单解析、跨账单去重、人工覆写、幂等合并与端到端生成。"""
+
+    def setUp(self) -> None:
+        self.demo_dir = REPO_ROOT / "examples" / "demo-2025"
+        self.demo_rules = self.demo_dir / "rules.demo.json"
+        self.demo_alipay = self.demo_dir / "支付宝交易明细_2025示例.csv"
+
+    def test_pypdf_reader_available(self) -> None:
+        """确认 PDF 解析器已切换为活跃维护的 pypdf.PdfReader。"""
+        self.assertIsNotNone(PdfReader)
+        self.assertIn("pypdf", PdfReader.__module__)
+
+    def test_load_rules_extends_base(self) -> None:
+        """验证 extends: base 继承基座分类词库且不泄露基座隐私字段。"""
+        rules = load_rules(str(self.demo_rules))
+        self.assertEqual(rules["owner"]["name"], "示例用户")
+        self.assertEqual(rules["owner"]["debit_card_last4"], "0000")
+        self.assertNotIn("extends", rules)
+        # 基座消费规则应已继承
+        cat1_list = [r["cat1"] for r in rules.get("consumption_rules", [])]
+        self.assertIn("餐饮与生鲜", cat1_list)
+        self.assertIn("居家与水电通信", cat1_list)
+
+    def test_parse_alipay_demo_csv(self) -> None:
+        """验证支付宝示例 CSV 解析条数与 Decimal 精度。"""
+        rows = parse_alipay_csv(str(self.demo_alipay))
+        self.assertEqual(len(rows), 21)
+        self.assertEqual(rows[0]["amount"], Decimal("18000.00"))
+        self.assertEqual(rows[1]["counterparty"], "星巴克咖啡")
+
+    def test_manual_override_and_family_transfer(self) -> None:
+        """验证单笔 manual_overrides 覆写与亲友互转口径隔离。"""
+        rules = load_rules(str(self.demo_rules))
+        alipay_rows = parse_alipay_csv(str(self.demo_alipay))
+        unified, _ = merge_four_way([], alipay_rows, [], {}, rules)
+
+        override_hits = [r for r in unified if r["cat2"] == "人工覆写示例-外设升级"]
+        self.assertEqual(len(override_hits), 1)
+        self.assertEqual(override_hits[0]["cat1"], "数码家电")
+        self.assertEqual(override_hits[0]["net"], Decimal("-1200.00"))
+
+        family_hits = [r for r in unified if r["scope"] == "亲友互转"]
+        self.assertEqual(len(family_hits), 1)
+        self.assertEqual(family_hits[0]["amount"], Decimal("2000.00"))
+
+        stats = summarize(unified, {}, [], {}, "2025-01-01", "2025-06-30")
+        self.assertEqual(stats["overview_by_scope"]["真实消费"]["count"], 14)
+        self.assertEqual(Decimal(stats["overview_by_scope"]["真实消费"]["net"]), Decimal("-26827.00"))
+
+    def test_cross_bill_dedup_cmb_and_alipay(self) -> None:
+        """验证招行借记卡快捷支付扣款与支付宝同日同额支出自动去重，不双算。"""
+        rules = load_rules(str(self.demo_rules))
+        cmb_rows = [
+            {
+                "date": "2025-05-01",
+                "month": "2025-05",
+                "currency": "CNY",
+                "amount": Decimal("-88.00"),
+                "balance": Decimal("9912.00"),
+                "summary": "银联快捷支付",
+                "counterparty": "支付宝-星巴克",
+            }
+        ]
+        alipay_rows = [
+            {
+                "source": "支付宝",
+                "time": "2025-05-01 12:00:00",
+                "date": "2025-05-01",
+                "month": "2025-05",
+                "category": "餐饮美食",
+                "counterparty": "星巴克咖啡",
+                "item": "咖啡",
+                "direction": "支出",
+                "amount": Decimal("88.00"),
+                "method": "招商银行储蓄卡(0000)",
+                "status": "交易成功",
+                "remark": "",
+            }
+        ]
+        unified, cc_stats = merge_four_way(cmb_rows, alipay_rows, [], {}, rules)
+        real_spend = [r for r in unified if r["scope"] == "真实消费"]
+        self.assertEqual(len(real_spend), 1)
+        self.assertEqual(real_spend[0]["amount"], Decimal("88.00"))
+        self.assertEqual(cc_stats["cmb_deduped_with_ap_wx"], 1)
+
+    def test_merge_with_existing_idempotent(self) -> None:
+        """验证区间幂等合并：保留区间外旧记录、精准替换区间内新记录。"""
+        existing = [
+            {"date": "2025-01-10", "source": "支付宝", "amount": Decimal("100.00")},
+            {"date": "2025-04-05", "source": "支付宝", "amount": Decimal("200.00")},
+        ]
+        new_rows = [
+            {"date": "2025-04-05", "source": "支付宝", "amount": Decimal("250.00")},
+            {"date": "2025-05-01", "source": "支付宝", "amount": Decimal("300.00")},
+        ]
+        merged, kept_cnt, replaced = run_analysis._merge_with_existing(
+            existing, new_rows, start_date="2025-04-01", end_date="2025-06-30"
+        )
+        self.assertEqual(kept_cnt, 1)
+        self.assertEqual(replaced, 1)
+        self.assertEqual(len(merged), 3)
+        # 按日期降序排列
+        self.assertEqual([r["amount"] for r in merged], [Decimal("300.00"), Decimal("250.00"), Decimal("100.00")])
+
+    def test_end_to_end_demo_cli_and_dashboard(self) -> None:
+        """端到端验证 Demo 样例通过 CLI 生成 13 列 CSV 与离线 HTML 看板。"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_csv = Path(tmpdir) / "合并财务明细账_2025.csv"
+            out_html = Path(tmpdir) / "finance_dashboard.html"
+
+            r1 = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "run_analysis.py"),
+                    "--bill-dir",
+                    str(self.demo_dir),
+                    "--config",
+                    str(self.demo_rules),
+                    "--start-date",
+                    "2025-01-01",
+                    "--end-date",
+                    "2025-06-30",
+                    "--out-csv",
+                    str(out_csv),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r1.returncode, 0, msg=r1.stderr)
+            self.assertTrue(out_csv.exists())
+
+            r2 = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "build_dashboard.py"),
+                    "--root",
+                    tmpdir,
+                    "--out",
+                    str(out_html),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r2.returncode, 0, msg=r2.stderr)
+            self.assertTrue(out_html.exists())
+            html_content = out_html.read_text(encoding="utf-8")
+            self.assertIn("2025", html_content)
+
+
+if __name__ == "__main__":
+    unittest.main()
