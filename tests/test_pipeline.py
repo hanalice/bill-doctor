@@ -16,7 +16,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from finance_pipeline.engine import load_rules, merge_four_way, summarize  # noqa: E402
-from finance_pipeline.parsers import PdfReader, parse_alipay_csv  # noqa: E402
+from finance_pipeline.parsers import PdfReader, _normalize_cjk_spaces, parse_alipay_csv  # noqa: E402
 import run_analysis  # noqa: E402
 
 
@@ -32,6 +32,11 @@ class TestBillDoctorPipeline(unittest.TestCase):
         """确认 PDF 解析器已切换为活跃维护的 pypdf.PdfReader。"""
         self.assertIsNotNone(PdfReader)
         self.assertIn("pypdf", PdfReader.__module__)
+
+    def test_normalize_cjk_spaces(self) -> None:
+        """验证消除 pypdf 抽取中文及全角括号间多余空格的回归逻辑。"""
+        self.assertEqual(_normalize_cjk_spaces("示例有限公 司（北京） 权责利 息"), "示例有限公司（北京）权责利息")
+        self.assertEqual(_normalize_cjk_spaces("Apple Store 消费"), "Apple Store 消费")
 
     def test_load_rules_extends_base(self) -> None:
         """验证 extends: base 继承基座分类词库且不泄露基座隐私字段。"""

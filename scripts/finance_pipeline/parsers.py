@@ -10,6 +10,11 @@ from decimal import Decimal
 from pypdf import PdfReader
 
 
+def _normalize_cjk_spaces(text):
+    """消除 pypdf 在中文字符及全角括号折行处插入的多余空格，避免商户关键字匹配失效。"""
+    return re.sub(r'(?<=[\u4e00-\u9fff（）])\s+(?=[\u4e00-\u9fff（）])', '', text)
+
+
 def parse_cmb_pdf(path, known_summaries):
     """解析招商银行借记卡交易流水 PDF，并执行逐笔余额勾稽校验。"""
     reader = PdfReader(path)
@@ -62,7 +67,7 @@ def parse_cmb_pdf(path, known_summaries):
     sorted_summaries = sorted(set(known_summaries), key=len, reverse=True)
     unknown_summaries = []
     for r in records:
-        rest = r['raw_rest']
+        rest = _normalize_cjk_spaces(r['raw_rest'])
         matched = False
         for s in sorted_summaries:
             if rest.startswith(s):
