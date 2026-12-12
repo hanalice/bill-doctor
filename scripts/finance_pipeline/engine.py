@@ -27,6 +27,7 @@ _UNION_LIST_KEYS = (
     'other_income_summaries',
     'cmb_ignore_summaries',
     'cmb_known_summaries',
+    'tax_gov_keywords',
 )
 
 # 嵌套字典内的通用词库列表：继承时按子键做保序去重并集
@@ -56,7 +57,7 @@ def _merge_consumption_rules(base_rules, extra_rules):
         c1 = er['cat1']
         if c1 in idx_by_cat1:
             target = merged[idx_by_cat1[c1]]
-            for lk in ('keywords', 'exact_categories', 'exact_counterparties'):
+            for lk in ('keywords', 'exclude_keywords', 'exact_categories', 'exact_counterparties'):
                 if lk in er or lk in target:
                     target[lk] = _union_list(target.get(lk, []), er.get(lk, []))
             if er.get('case_insensitive'):
@@ -166,9 +167,9 @@ def classify_consumption(rules, source, cat, cp, item, remark=''):
     if sunk_name:
         return ('沉没成本-亲友转出', sunk_name)
 
-    # 3. 人情/亲友零花
+    # 3. 人情与宴请（亲友零花/红包统一归口，不再与人情大类分裂）
     if any(k in cp for k in rules.get('gift_allowance_keywords', [])):
-        return ('人情/亲友零花', '亲友零花/红包')
+        return ('人情与宴请', '亲友零花/红包')
 
     # 4. 亲友互转
     fam_name = _match_person(cp, rules.get('family_transfer_people', []))
@@ -179,8 +180,20 @@ def classify_consumption(rules, source, cat, cp, item, remark=''):
     if any(k in text for k in rules.get('internal_transfer_keywords', [])):
         return ('内部账户互转', '网商银行/零钱通互转')
 
-    # 5. 常规消费分类（按配置顺序优先匹配）
+    # 4.6 税费与政务（非消费独立隔离：个税补税、社保/医保缴费、行政罚款等）
+    if any(k in text for k in rules.get('tax_gov_keywords', [])):
+        return ('税费与政务', '个税/社保/政务缴费')
+
+    # 5. 常规消费分类（按配置顺序优先匹配，支持 exclude_keywords 防止跨类目误吸）
     for rule in rules.get('consumption_rules', []):
+        excl_kws = rule.get('exclude_keywords', [])
+        if excl_kws:
+            if rule.get('case_insensitive'):
+                if any(k.upper() in text_u for k in excl_kws):
+                    continue
+            else:
+                if any(k in text for k in excl_kws):
+                    continue
         exact_cats = rule.get('exact_categories', [])
         exact_cps = rule.get('exact_counterparties', [])
         if exact_cats or exact_cps:
@@ -196,6 +209,21 @@ def classify_consumption(rules, source, cat, cp, item, remark=''):
                     return (rule['cat1'], rule['cat2'])
 
     return ('其他日常消费', '扫二维码/零星商户')
+
+
+def _resolve_expense_scope(cat1):
+    """根据一级分类确定资金归属口径，隔离非消费项（税费/互转/沉没/待核实）。"""
+    if cat1 == '待核实大额经营码':
+        return '待核实(疑似周转)'
+    if cat1 == '内部账户互转':
+        return '内部互转'
+    if cat1 == '税费与政务':
+        return '税费与政务'
+    if '沉没成本' in cat1:
+        return '沉没成本(亲友转出)'
+    if '互转' in cat1:
+        return '亲友互转'
+    return '真实消费'
 
 
 def _collect_owner_debit_cards(owner):
@@ -253,16 +281,7 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
             continue
         if r['direction'] == '支出':
             cat1, cat2 = classify_consumption(rules, '支付宝', r['category'], r['counterparty'], r['item'], r['remark'])
-            if cat1 == '待核实大额经营码':
-                scope = '待核实(疑似周转)'
-            elif cat1 == '内部账户互转':
-                scope = '内部互转'
-            elif '沉没成本' in cat1:
-                scope = '沉没成本(亲友转出)'
-            elif '互转' in cat1:
-                scope = '亲友互转'
-            else:
-                scope = '真实消费'
+            scope = _resolve_expense_scope(cat1)
             unified.append({
                 'source': '支付宝', 'date': r['date'], 'month': r['month'],
                 'cat1': cat1, 'cat2': cat2, 'direction': '支出',
@@ -293,7 +312,7 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
                 'cat1': cat1, 'cat2': '退款冲销(支付宝)', 'direction': '退款',
                 'amount': r['amount'], 'net': r['amount'],
                 'method': r['method'], 'counterparty': r['counterparty'],
-                'item': r['item'], 'scope': '真实消费', 'remark': r['status']
+                'item': r['item'], 'scope': _resolve_expense_scope(cat1), 'remark': r['status']
             })
 
     # 2. 微信
@@ -302,14 +321,7 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
             continue
         if r['direction'] == '支出':
             cat1, cat2 = classify_consumption(rules, '微信', r['category'], r['counterparty'], r['item'], r['remark'])
-            if cat1 == '内部账户互转':
-                scope = '内部互转'
-            elif '沉没成本' in cat1:
-                scope = '沉没成本(亲友转出)'
-            elif '互转' in cat1:
-                scope = '亲友互转'
-            else:
-                scope = '真实消费'
+            scope = _resolve_expense_scope(cat1)
             unified.append({
                 'source': '微信', 'date': r['date'], 'month': r['month'],
                 'cat1': cat1, 'cat2': cat2, 'direction': '支出',
@@ -318,20 +330,25 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
                 'item': r['item'], 'scope': scope, 'remark': r['status']
             })
         elif r['direction'] == '收入':
-            if '退款' in r['status']:
-                cat1, _ = classify_consumption(rules, '微信', r['category'], r['counterparty'], r['item'], r['remark'])
+            if '退款' in r['status'] or '退还' in r['status']:
                 if r['counterparty'] == '/' and '转账' in r['item']:
-                    cat1 = next(
-                        (cr['cat1'] for cr in rules.get('consumption_rules', []) if '微信转账' in cr.get('exact_counterparties', [])),
-                        '转账'
-                    )
-                unified.append({
-                    'source': '微信', 'date': r['date'], 'month': r['month'],
-                    'cat1': cat1, 'cat2': '退款冲销(微信)', 'direction': '退款',
-                    'amount': r['amount'], 'net': r['amount'],
-                    'method': r['method'], 'counterparty': r['counterparty'],
-                    'item': r['item'], 'scope': '真实消费', 'remark': r['status']
-                })
+                    # 微信转账退回不计入真实消费，避免产生负数消费项拉偏占比
+                    unified.append({
+                        'source': '微信', 'date': r['date'], 'month': r['month'],
+                        'cat1': '零星转账退回', 'cat2': '微信转账退回', 'direction': '收入',
+                        'amount': r['amount'], 'net': r['amount'],
+                        'method': r['method'], 'counterparty': r['counterparty'],
+                        'item': r['item'], 'scope': '其他收入', 'remark': r['status']
+                    })
+                else:
+                    cat1, _ = classify_consumption(rules, '微信', r['category'], r['counterparty'], r['item'], r['remark'])
+                    unified.append({
+                        'source': '微信', 'date': r['date'], 'month': r['month'],
+                        'cat1': cat1, 'cat2': '退款冲销(微信)', 'direction': '退款',
+                        'amount': r['amount'], 'net': r['amount'],
+                        'method': r['method'], 'counterparty': r['counterparty'],
+                        'item': r['item'], 'scope': _resolve_expense_scope(cat1), 'remark': r['status']
+                    })
             elif _match_person(r['counterparty'], fam_people):
                 fam_name = _match_person(r['counterparty'], fam_people)
                 unified.append({
@@ -659,7 +676,7 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
                 'cat1': cat1, 'cat2': cat2, 'direction': '支出',
                 'amount': -amt, 'net': amt,
                 'method': card_label, 'counterparty': cp, 'item': s,
-                'scope': '真实消费', 'remark': '未走微/支的银行直连消费'
+                'scope': _resolve_expense_scope(cat1), 'remark': '未走微/支的银行直连消费'
             })
         else:
             if cp == '微信转账':

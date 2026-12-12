@@ -15,7 +15,7 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from finance_pipeline.engine import load_rules, merge_four_way, summarize  # noqa: E402
+from finance_pipeline.engine import classify_consumption, load_rules, merge_four_way, summarize  # noqa: E402
 from finance_pipeline.parsers import PdfReader, _normalize_cjk_spaces, parse_alipay_csv  # noqa: E402
 import run_analysis  # noqa: E402
 
@@ -247,6 +247,66 @@ class TestBillDoctorPipeline(unittest.TestCase):
             self.assertTrue(out_html.exists())
             html_content = out_html.read_text(encoding="utf-8")
             self.assertIn("2025", html_content)
+
+    def test_category_collision_guards_and_tax_transfer_isolation(self) -> None:
+        """回归验证防误吸排除词、新增人身保险/人情与宴请、税费与政务隔离及微信转账退回不产生负消费。"""
+        rules = load_rules(str(self.demo_rules))
+
+        # 1. 个税补税不再被居家水电误吸，而是进入非消费口径「税费与政务」
+        cat1, _ = classify_consumption(rules, "支付宝", "公共服务", "国家税务总局", "个人所得税年度汇算补税")
+        self.assertEqual(cat1, "税费与政务")
+
+        # 2. 宴会酒店归入「人情与宴请」而非「旅行与酒店」
+        cat1, _ = classify_consumption(rules, "支付宝", "酒店旅游", "百鸿金棠宴会酒店", "宝宝周岁宴席")
+        self.assertEqual(cat1, "人情与宴请")
+
+        # 3. 重疾险/百万医疗归入「人身保险」而非「用车与车险」
+        cat1, _ = classify_consumption(rules, "支付宝", "保险", "平安人寿保险", "商业险-重疾险年缴")
+        self.assertEqual(cat1, "人身保险")
+
+        # 4. 云南白药牙膏与医院停车场不被「医疗健康」误吸
+        cat1, _ = classify_consumption(rules, "支付宝", "日用百货", "京东自营", "云南白药牙膏家庭装")
+        self.assertEqual(cat1, "日用网购与休闲")
+        cat1, _ = classify_consumption(rules, "微信", "商户消费", "市人民医院停车场", "停车缴费")
+        self.assertEqual(cat1, "用车与车险")
+
+        # 5. 端到端验证：个税补税落入 scope=税费与政务，微信转账退回落入 scope=其他收入（不产生负数真实消费）
+        alipay = [
+            {
+                "date": "2025-03-15",
+                "month": "2025-03",
+                "category": "公共服务",
+                "counterparty": "国家税务总局",
+                "item": "个人所得税年度汇算补税",
+                "direction": "支出",
+                "amount": Decimal("2500.00"),
+                "method": "余额",
+                "status": "交易成功",
+                "remark": "",
+            }
+        ]
+        wechat = [
+            {
+                "date": "2025-03-16",
+                "month": "2025-03",
+                "category": "转账",
+                "counterparty": "/",
+                "item": "转账-对方未收退回",
+                "direction": "收入",
+                "amount": Decimal("1800.00"),
+                "method": "零钱",
+                "status": "已全额退还",
+                "remark": "",
+            }
+        ]
+        unified, _ = merge_four_way([], alipay, wechat, [], rules, "2025-01-01", "2025-12-31")
+        tax_rows = [u for u in unified if u["scope"] == "税费与政务"]
+        self.assertEqual(len(tax_rows), 1)
+        self.assertEqual(tax_rows[0]["net"], Decimal("-2500.00"))
+        real_cons = [u for u in unified if u["scope"] == "真实消费"]
+        self.assertEqual(len(real_cons), 0)
+        other_in = [u for u in unified if u["scope"] == "其他收入" and u["cat1"] == "零星转账退回"]
+        self.assertEqual(len(other_in), 1)
 
 
 if __name__ == "__main__":
