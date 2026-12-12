@@ -1,0 +1,60 @@
+{
+  "_说明": "Bill Doctor 分类验收用例集（遵循 docs/advanced/FINANCIAL_DOMAIN_MODEL.md §8：每条底座消费规则至少 1 条命中用例，每条含 exclude_keywords 的规则至少 1 条排除用例）",
+  "hit_cases": [
+    {"id": "tax-01", "source": "支付宝", "category": "公共服务", "counterparty": "国家税务总局", "item": "个人所得税年度汇算补税", "expect_cat1": "税费与政务", "expect_scope": "税费与政务"},
+
+    {"id": "edu-01", "source": "支付宝", "category": "教育", "counterparty": "某某幼儿园", "item": "春季托育保教费", "expect_cat1": "育儿与教育", "expect_cat2": "托育与学费", "expect_tier": "契约保障"},
+    {"id": "edu-02", "source": "微信", "category": "商户消费", "counterparty": "某早教中心", "item": "早教英语课续费", "expect_cat1": "育儿与教育", "expect_cat2": "课程与兴趣", "expect_tier": "契约保障"},
+    {"id": "edu-03", "source": "支付宝", "category": "购物", "counterparty": "官方旗舰店", "item": "乐高积木与儿童绘本", "expect_cat1": "育儿与教育", "expect_cat2": "绘本玩具", "expect_tier": "弹性品质"},
+    {"id": "edu-04", "source": "支付宝", "category": "购物", "counterparty": "孩子王", "item": "婴儿奶粉与纸尿裤", "expect_cat1": "育儿与教育", "expect_cat2": "母婴用品", "expect_tier": "基础刚需"},
+
+    {"id": "med-01", "source": "微信", "category": "商户消费", "counterparty": "美年大健康", "item": "年度体检套餐", "expect_cat1": "医疗健康", "expect_cat2": "体检与口腔", "expect_tier": "基础刚需"},
+    {"id": "med-02", "source": "支付宝", "category": "医疗", "counterparty": "益丰大药房", "item": "感冒灵颗粒", "expect_cat1": "医疗健康", "expect_cat2": "购药", "expect_tier": "基础刚需"},
+    {"id": "med-03", "source": "微信", "category": "医疗", "counterparty": "市人民医院", "item": "儿科门诊挂号费", "expect_cat1": "医疗健康", "expect_cat2": "门诊住院", "expect_tier": "基础刚需"},
+
+    {"id": "ins-01", "source": "支付宝", "category": "保险", "counterparty": "平安人寿", "item": "重疾险年缴", "expect_cat1": "人身保险", "expect_cat2": "健康险", "expect_tier": "契约保障"},
+    {"id": "ins-02", "source": "支付宝", "category": "保险", "counterparty": "友邦人寿", "item": "定期寿险年缴", "expect_cat1": "人身保险", "expect_cat2": "寿险与意外险", "expect_tier": "契约保障"},
+
+    {"id": "sub-01", "source": "支付宝", "category": "娱乐", "counterparty": "爱奇艺", "item": "年度视频会员自动续费", "expect_cat1": "数字订阅与会员", "expect_cat2": "影音会员", "expect_tier": "弹性品质"},
+    {"id": "sub-02", "source": "招行信用卡", "category": "消费", "counterparty": "Apple.com/Bill", "item": "iCloud 云盘月费", "expect_cat1": "数字订阅与会员", "expect_cat2": "软件与云服务", "expect_tier": "弹性品质"},
+
+    {"id": "fit-01", "source": "微信", "category": "购物", "counterparty": "迪卡侬", "item": "跑步鞋与瑜伽垫", "expect_cat1": "运动健身", "expect_cat2": "运动装备", "expect_tier": "弹性品质"},
+    {"id": "fit-02", "source": "支付宝", "category": "运动", "counterparty": "乐刻健身房", "item": "季度健身卡", "expect_cat1": "运动健身", "expect_cat2": "场馆与课程", "expect_tier": "弹性品质"},
+
+    {"id": "car-01", "source": "支付宝", "category": "保险", "counterparty": "人保财险", "item": "交强险与商业车险", "expect_cat1": "用车与车险", "expect_cat2": "车险", "expect_tier": "契约保障"},
+    {"id": "car-02", "source": "微信", "category": "交通", "counterparty": "捷停车", "item": "商场停车场停车费", "expect_cat1": "用车与车险", "expect_cat2": "停车与通行", "expect_tier": "契约保障"},
+    {"id": "car-03", "source": "支付宝", "category": "交通", "counterparty": "中国石化", "item": "95号汽油加油", "expect_cat1": "用车与车险", "expect_cat2": "加油充电", "expect_tier": "契约保障"},
+    {"id": "car-04", "source": "微信", "category": "汽车", "counterparty": "途虎养车", "item": "汽车保养换机油", "expect_cat1": "用车与车险", "expect_cat2": "保养维修", "expect_tier": "契约保障"},
+
+    {"id": "tr-01", "source": "支付宝", "category": "交通", "counterparty": "中国铁路12306", "item": "高铁火车票", "expect_cat1": "日常交通", "expect_cat2": "城际出行", "expect_tier": "弹性品质"},
+    {"id": "tr-02", "source": "支付宝", "category": "交通", "counterparty": "上海交通卡", "item": "地铁乘车码", "expect_cat1": "日常交通", "expect_cat2": "市内通勤", "expect_tier": "基础刚需"},
+
+    {"id": "soc-01", "source": "支付宝", "category": "酒店旅游", "counterparty": "某某宴会酒店", "item": "宝宝周岁宴", "expect_cat1": "人情与宴请", "expect_cat2": "宴请", "expect_tier": "契约保障"},
+    {"id": "soc-02", "source": "微信", "category": "微信红包（单发）", "counterparty": "微信红包", "item": "节日红包", "expect_cat1": "人情与宴请", "expect_cat2": "红包与随礼", "expect_tier": "契约保障"},
+
+    {"id": "tvl-01", "source": "微信", "category": "旅游", "counterparty": "上海迪士尼", "item": "主题乐园景区门票", "expect_cat1": "旅行与酒店", "expect_cat2": "景区与度假", "expect_tier": "弹性品质"},
+    {"id": "tvl-02", "source": "支付宝", "category": "酒店", "counterparty": "亚朵酒店", "item": "出差住宿两晚", "expect_cat1": "旅行与酒店", "expect_cat2": "住宿", "expect_tier": "弹性品质"},
+
+    {"id": "food-01", "source": "支付宝", "category": "餐饮", "counterparty": "星巴克咖啡", "item": "拿铁咖啡", "expect_cat1": "餐饮与生鲜", "expect_cat2": "咖啡茶饮", "expect_tier": "弹性品质"},
+    {"id": "food-02", "source": "支付宝", "category": "餐饮", "counterparty": "盒马鲜生", "item": "生鲜蔬菜水果", "expect_cat1": "餐饮与生鲜", "expect_cat2": "生鲜买菜", "expect_tier": "基础刚需"},
+    {"id": "food-03", "source": "支付宝", "category": "餐饮", "counterparty": "饿了么", "item": "工作日午餐外卖", "expect_cat1": "餐饮与生鲜", "expect_cat2": "外卖与日常餐饮", "expect_tier": "基础刚需"},
+
+    {"id": "home-01", "source": "支付宝", "category": "生活", "counterparty": "自如公寓", "item": "月度房租缴纳", "expect_cat1": "居家与水电通信", "expect_cat2": "房租", "expect_tier": "基础刚需"},
+    {"id": "home-02", "source": "支付宝", "category": "生活缴费", "counterparty": "国家电网", "item": "家庭电费", "expect_cat1": "居家与水电通信", "expect_cat2": "物业水电燃气", "expect_tier": "基础刚需"},
+    {"id": "home-03", "source": "微信", "category": "通信", "counterparty": "中国移动", "item": "手机话费与宽带", "expect_cat1": "居家与水电通信", "expect_cat2": "宽带与通信", "expect_tier": "基础刚需"},
+    {"id": "home-04", "source": "支付宝", "category": "居家", "counterparty": "宜家家居", "item": "卧室床垫与家具", "expect_cat1": "居家与水电通信", "expect_cat2": "家具家装与维修", "expect_tier": "弹性品质"},
+
+    {"id": "shop-01", "source": "支付宝", "category": "购物", "counterparty": "Apple Store", "item": "MacBook 笔记本电脑", "expect_cat1": "日用网购与休闲", "expect_cat2": "数码与家电", "expect_tier": "弹性品质"},
+    {"id": "shop-02", "source": "微信", "category": "购物", "counterparty": "优衣库", "item": "秋冬服饰外套", "expect_cat1": "日用网购与休闲", "expect_cat2": "服饰与美妆", "expect_tier": "弹性品质"},
+    {"id": "shop-03", "source": "支付宝", "category": "娱乐", "counterparty": "万达影城", "item": "电影票两张", "expect_cat1": "日用网购与休闲", "expect_cat2": "休闲娱乐", "expect_tier": "弹性品质"},
+    {"id": "shop-04", "source": "微信", "category": "日用", "counterparty": "全家便利店", "item": "抽纸与洗衣液", "expect_cat1": "日用网购与休闲", "expect_cat2": "商超与日用百货", "expect_tier": "基础刚需"}
+  ],
+  "exclude_cases": [
+    {"id": "excl-med-drug", "excluded_rule": ["医疗健康", "购药"], "source": "微信", "category": "商户消费", "counterparty": "某某大药房", "item": "云南白药牙膏", "expect_cat1": "日用网购与休闲", "expect_cat2": "商超与日用百货", "expect_tier": "基础刚需"},
+    {"id": "excl-med-hosp", "excluded_rule": ["医疗健康", "门诊住院"], "source": "微信", "category": "商户消费", "counterparty": "市人民医院停车场", "item": "停车缴费", "expect_cat1": "用车与车险", "expect_cat2": "停车与通行", "expect_tier": "契约保障"},
+    {"id": "excl-ins-health", "excluded_rule": ["人身保险", "健康险"], "source": "支付宝", "category": "保险", "counterparty": "水滴保渠道", "item": "机动车交强险与商业车险", "expect_cat1": "用车与车险", "expect_cat2": "车险", "expect_tier": "契约保障"},
+    {"id": "excl-ins-life", "excluded_rule": ["人身保险", "寿险与意外险"], "source": "支付宝", "category": "保险", "counterparty": "太平洋产险", "item": "车险续保", "expect_cat1": "用车与车险", "expect_cat2": "车险", "expect_tier": "契约保障"},
+    {"id": "excl-car-ins", "excluded_rule": ["用车与车险", "车险"], "source": "支付宝", "category": "保险", "counterparty": "平安产险", "item": "百万医疗险年缴", "expect_cat1": "人身保险", "expect_cat2": "健康险", "expect_tier": "契约保障"},
+    {"id": "excl-tvl-hotel", "excluded_rule": ["旅行与酒店", "住宿"], "source": "支付宝", "category": "餐饮", "counterparty": "香格里拉大酒店", "item": "周末自助餐", "expect_cat1": "餐饮与生鲜", "expect_cat2": "外卖与日常餐饮", "expect_tier": "基础刚需"}
+  ]
+}

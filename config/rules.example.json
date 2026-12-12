@@ -61,6 +61,11 @@
       "remark": "示例：单笔人工覆写规则，重跑幂等生效"
     }
   ],
-  "_6_可选_追加个人独有商户词": "会与 config/rules.base.json 中同名 cat1 自动做并集合并，无需复制整个通用词库",
-  "consumption_rules": []
+  "_6_可选_追加个人独有商户词": "按 (cat1, cat2) 复合键与 rules.base.json 自动做并集合并（仅写 cat1 时默认追加至该大类首条规则）",
+  "consumption_rules": [],
+
+  "_7_可选_分析参数": "一次性大件金额阈值（默认 3000 元），用于计算剔除大件后的日常月均消费与安全跑道",
+  "analysis": {
+    "one_off_threshold": 3000
+  }
 }

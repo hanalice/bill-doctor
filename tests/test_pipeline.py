@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import json
 import os
 import subprocess
 import sys
@@ -15,8 +17,19 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from finance_pipeline.engine import classify_consumption, load_rules, merge_four_way, summarize  # noqa: E402
+from finance_pipeline.engine import (  # noqa: E402
+    VALID_RECORD_TIERS,
+    classify_consumption,
+    classify_consumption_detail,
+    export_csv,
+    load_rules,
+    merge_four_way,
+    summarize,
+    validate_rules,
+)
 from finance_pipeline.parsers import PdfReader, _normalize_cjk_spaces, parse_alipay_csv  # noqa: E402
+import compare_years  # noqa: E402
+import build_dashboard  # noqa: E402
 import run_analysis  # noqa: E402
 
 
@@ -249,64 +262,189 @@ class TestBillDoctorPipeline(unittest.TestCase):
             self.assertIn("2025", html_content)
 
     def test_category_collision_guards_and_tax_transfer_isolation(self) -> None:
-        """回归验证防误吸排除词、新增人身保险/人情与宴请、税费与政务隔离及微信转账退回不产生负消费。"""
+        """执行 tests/fixtures/classification_cases.json 全量分类验收与规则覆盖率门禁。"""
+        rules = load_rules(str(REPO_ROOT / "config" / "rules.example.json"))
+        fixture_path = REPO_ROOT / "tests" / "fixtures" / "classification_cases.json"
+        fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+
+        covered_hits = set()
+        for case in fixture["hit_cases"]:
+            cat1, cat2, tier, _ = classify_consumption_detail(
+                rules, case["source"], case["category"], case["counterparty"], case["item"]
+            )
+            self.assertEqual(cat1, case["expect_cat1"], msg=f"case {case['id']} cat1 mismatch")
+            if "expect_cat2" in case:
+                self.assertEqual(cat2, case["expect_cat2"], msg=f"case {case['id']} cat2 mismatch")
+                covered_hits.add((cat1, cat2))
+            if "expect_tier" in case:
+                self.assertEqual(tier, case["expect_tier"], msg=f"case {case['id']} tier mismatch")
+
+        covered_excls = set()
+        for case in fixture["exclude_cases"]:
+            cat1, cat2, tier, _ = classify_consumption_detail(
+                rules, case["source"], case["category"], case["counterparty"], case["item"]
+            )
+            self.assertEqual(cat1, case["expect_cat1"], msg=f"exclude case {case['id']} cat1 mismatch")
+            self.assertEqual(cat2, case["expect_cat2"], msg=f"exclude case {case['id']} cat2 mismatch")
+            self.assertEqual(tier, case["expect_tier"], msg=f"exclude case {case['id']} tier mismatch")
+            covered_excls.add(tuple(case["excluded_rule"]))
+
+        # CI 强制覆盖率检查：每条底座消费规则至少 1 条命中用例，含 exclude_keywords 的规则至少 1 条排除用例
+        for r in rules["consumption_rules"]:
+            pair = (r["cat1"], r["cat2"])
+            self.assertIn(pair, covered_hits, msg=f"底座规则 {pair} 缺少命中验收用例")
+            if r.get("exclude_keywords"):
+                self.assertIn(pair, covered_excls, msg=f"底座规则 {pair} 配置了 exclude_keywords 但缺少排除验收用例")
+
+    def test_financial_spec_acceptance_suite(self) -> None:
+        """覆盖规格 §8.2 全部流程、信用覆盖、退款归位、大件、税费 FCF、旧账本兼容与不变量验收。"""
         rules = load_rules(str(self.demo_rules))
 
-        # 1. 个税补税不再被居家水电误吸，而是进入非消费口径「税费与政务」
-        cat1, _ = classify_consumption(rules, "支付宝", "公共服务", "国家税务总局", "个人所得税年度汇算补税")
-        self.assertEqual(cat1, "税费与政务")
-
-        # 2. 宴会酒店归入「人情与宴请」而非「旅行与酒店」
-        cat1, _ = classify_consumption(rules, "支付宝", "酒店旅游", "百鸿金棠宴会酒店", "宝宝周岁宴席")
-        self.assertEqual(cat1, "人情与宴请")
-
-        # 3. 重疾险/百万医疗归入「人身保险」而非「用车与车险」
-        cat1, _ = classify_consumption(rules, "支付宝", "保险", "平安人寿保险", "商业险-重疾险年缴")
-        self.assertEqual(cat1, "人身保险")
-
-        # 4. 云南白药牙膏与医院停车场不被「医疗健康」误吸
-        cat1, _ = classify_consumption(rules, "支付宝", "日用百货", "京东自营", "云南白药牙膏家庭装")
-        self.assertEqual(cat1, "日用网购与休闲")
-        cat1, _ = classify_consumption(rules, "微信", "商户消费", "市人民医院停车场", "停车缴费")
-        self.assertEqual(cat1, "用车与车险")
-
-        # 5. 端到端验证：个税补税落入 scope=税费与政务，微信转账退回落入 scope=其他收入（不产生负数真实消费）
-        alipay = [
-            {
-                "date": "2025-03-15",
-                "month": "2025-03",
-                "category": "公共服务",
-                "counterparty": "国家税务总局",
-                "item": "个人所得税年度汇算补税",
-                "direction": "支出",
-                "amount": Decimal("2500.00"),
-                "method": "余额",
-                "status": "交易成功",
-                "remark": "",
-            }
-        ]
+        # #9 & #10: 太平洋人寿保单退费 -> 其他收入/保险理赔；微信转账退回 -> 其他收入/转账退回
         wechat = [
             {
-                "date": "2025-03-16",
-                "month": "2025-03",
-                "category": "转账",
-                "counterparty": "/",
-                "item": "转账-对方未收退回",
-                "direction": "收入",
-                "amount": Decimal("1800.00"),
-                "method": "零钱",
-                "status": "已全额退还",
-                "remark": "",
+                "date": "2025-03-10", "month": "2025-03", "category": "其他",
+                "counterparty": "太平洋人寿", "item": "保单退费", "direction": "收入",
+                "amount": Decimal("1200.00"), "method": "零钱", "status": "已存入零钱", "remark": "",
+            },
+            {
+                "date": "2025-03-16", "month": "2025-03", "category": "转账",
+                "counterparty": "/", "item": "转账-对方未收退回", "direction": "收入",
+                "amount": Decimal("1800.00"), "method": "零钱", "status": "已全额退还", "remark": "",
+            },
+        ]
+        # #13 退款归位 + #14 电脑 8000 一次性大件 + #15 托育 20000 recurring 非大件 + #16 补税 2500
+        alipay = [
+            {
+                "date": "2025-03-01", "month": "2025-03", "category": "购物",
+                "counterparty": "优衣库", "item": "春季服饰外套", "direction": "支出",
+                "amount": Decimal("600.00"), "method": "余额", "status": "交易成功", "remark": "",
+            },
+            {
+                "date": "2025-03-02", "month": "2025-03", "category": "退款",
+                "counterparty": "优衣库", "item": "春季服饰外套", "direction": "不计收支",
+                "amount": Decimal("600.00"), "method": "余额", "status": "退款成功", "remark": "",
+            },
+            {
+                "date": "2025-03-05", "month": "2025-03", "category": "购物",
+                "counterparty": "Apple Store", "item": "MacBook 电脑", "direction": "支出",
+                "amount": Decimal("8000.00"), "method": "余额", "status": "交易成功", "remark": "",
+            },
+            {
+                "date": "2025-03-06", "month": "2025-03", "category": "教育",
+                "counterparty": "某某幼儿园", "item": "年度托育学费", "direction": "支出",
+                "amount": Decimal("20000.00"), "method": "余额", "status": "交易成功", "remark": "",
+            },
+            {
+                "date": "2025-03-15", "month": "2025-03", "category": "公共服务",
+                "counterparty": "国家税务总局", "item": "个人所得税年度汇算补税", "direction": "支出",
+                "amount": Decimal("2500.00"), "method": "余额", "status": "交易成功", "remark": "",
+            },
+        ]
+        # #11 招行信用卡已覆盖 vs #12 工行信用卡未导入
+        cmb = [
+            {
+                "date": "2025-03-05", "month": "2025-03", "currency": "CNY",
+                "amount": Decimal("50000.00"), "balance": Decimal("50000.00"),
+                "summary": "工资", "counterparty": "示例科技", "bank_name": "招商银行", "card_last4": "0000",
+            },
+            {
+                "date": "2025-03-20", "month": "2025-03", "currency": "CNY",
+                "amount": Decimal("-3000.00"), "balance": Decimal("47000.00"),
+                "summary": "信用卡还款", "counterparty": "招商银行信用卡", "bank_name": "招商银行", "card_last4": "0000",
+            },
+            {
+                "date": "2025-03-22", "month": "2025-03", "currency": "CNY",
+                "amount": Decimal("-5000.00"), "balance": Decimal("42000.00"),
+                "summary": "转账汇款", "counterparty": "工商银行信用卡", "bank_name": "招商银行", "card_last4": "0000",
+            },
+        ]
+        cc_all = [
+            {
+                "stmt_ym": "2025-03", "section": "消费", "date": "2025-03-08", "month": "2025-03",
+                "desc": "星巴克咖啡", "amount": Decimal("40.00"), "card4": "8888", "orig": "40.00",
             }
         ]
-        unified, _ = merge_four_way([], alipay, wechat, [], rules, "2025-01-01", "2025-12-31")
-        tax_rows = [u for u in unified if u["scope"] == "税费与政务"]
-        self.assertEqual(len(tax_rows), 1)
-        self.assertEqual(tax_rows[0]["net"], Decimal("-2500.00"))
-        real_cons = [u for u in unified if u["scope"] == "真实消费"]
-        self.assertEqual(len(real_cons), 0)
-        other_in = [u for u in unified if u["scope"] == "其他收入" and u["cat1"] == "零星转账退回"]
-        self.assertEqual(len(other_in), 1)
+        unified, cc_stats = merge_four_way(cmb, alipay, wechat, cc_all, rules, "2025-01-01", "2025-12-31")
+
+        # 校验 #9 & #10
+        self.assertTrue(any(u["scope"] == "其他收入" and u["cat1"] == "其他收入" and u["cat2"] == "保险理赔" for u in unified))
+        self.assertTrue(any(u["scope"] == "其他收入" and u["cat1"] == "其他收入" and u["cat2"] == "转账退回" for u in unified))
+
+        # 校验 #11 & #12
+        self.assertTrue(any(u["scope"] == "信用还款(明细已展开)" and u["counterparty"] == "招商银行信用卡" for u in unified))
+        uncov_rows = [u for u in unified if u["cat2"] == "他行信用卡还款(明细未导入)"]
+        self.assertEqual(len(uncov_rows), 1)
+        self.assertEqual(uncov_rows[0]["scope"], "真实消费")
+        self.assertEqual(uncov_rows[0]["tier"], "未分层")
+        self.assertEqual(uncov_rows[0]["one_off"], "否")
+        self.assertEqual(len(cc_stats["uncovered_credit_repayments"]), 1)
+
+        # 校验 #13 退款归位
+        cloth_rows = [u for u in unified if u["cat1"] == "日用网购与休闲" and u["cat2"] == "服饰与美妆"]
+        self.assertEqual(len(cloth_rows), 2)
+        self.assertEqual(sum(u["net"] for u in cloth_rows), Decimal("0"))
+        self.assertEqual({u["tier"] for u in cloth_rows}, {"弹性品质"})
+
+        # 校验 #14 & #15 一次性大件
+        mac = next(u for u in unified if "MacBook" in u["item"])
+        self.assertEqual(mac["one_off"], "是")
+        tuition = next(u for u in unified if "托育" in u["item"])
+        self.assertEqual(tuition["one_off"], "否")
+
+        # 校验 #20 全局不变量
+        for u in unified:
+            if u["scope"] == "真实消费":
+                self.assertIn(u["tier"], VALID_RECORD_TIERS)
+                if u["tier"] == "未分层":
+                    self.assertEqual(u["cat1"], "其他日常消费")
+
+        # 校验 #16 税费扣除 FCF 但不影响安全跑道日常月均 & #17 13列旧账本回查兼容
+        with tempfile.TemporaryDirectory() as tmpdir:
+            csv15 = Path(tmpdir) / "合并财务明细账_2025.csv"
+            export_csv(unified, str(csv15))
+            p15 = compare_years._analyze_single_csv("2025", str(csv15), rules=rules)
+            self.assertEqual(p15["tax_out"], Decimal("2500.00"))
+            self.assertEqual(p15["one_off_cons"], Decimal("8000.00"))
+            self.assertEqual(
+                p15["household_fcf"],
+                p15["total_revenue"] - p15["cons_out"] - p15["debt_out"] - p15["sunk_out"] - Decimal("2500.00"),
+            )
+
+            # 剥离最后 2 列构造 13 列旧账本，验证 compare_years 与 build_dashboard 均能回查补全
+            csv13 = Path(tmpdir) / "合并财务明细账_2024.csv"
+            with open(csv15, "r", encoding="utf-8-sig") as fin, open(csv13, "w", encoding="utf-8-sig", newline="") as fout:
+                reader = csv.reader(fin)
+                writer = csv.writer(fout)
+                for row in reader:
+                    writer.writerow(row[:13])
+            p13 = compare_years._analyze_single_csv("2024", str(csv13), rules=rules)
+            self.assertEqual(p13["cons_by_tier"], p15["cons_by_tier"])
+            self.assertEqual(p13["one_off_cons"], p15["one_off_cons"])
+            d13 = build_dashboard._aggregate_year("2024", str(csv13), rules=rules)
+            self.assertEqual(d13["tax"], 2500.0)
+            self.assertEqual(d13["oneOffCons"], 8000.0)
+
+        # 校验 #18 仅写 cat1 追加至该 cat1 首条规则
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = Path(tmpdir) / "rules.custom.json"
+            cfg_path.write_text(json.dumps({
+                "extends": "base",
+                "consumption_rules": [{"cat1": "餐饮与生鲜", "keywords": ["楼下专属水果店"]}],
+            }, ensure_ascii=False), encoding="utf-8")
+            merged = load_rules(str(cfg_path))
+            first_food = next(r for r in merged["consumption_rules"] if r["cat1"] == "餐饮与生鲜")
+            self.assertIn("楼下专属水果店", first_food["keywords"])
+
+        # 校验 #19 合并后重复 (cat1, cat2) 加载报错
+        dup_rules = {
+            "consumption_rules": [
+                {"cat1": "餐饮与生鲜", "cat2": "咖啡茶饮", "tier": "弹性品质", "keywords": ["A"]},
+                {"cat1": "餐饮与生鲜", "cat2": "咖啡茶饮", "tier": "弹性品质", "keywords": ["B"]},
+            ]
+        }
+        with self.assertRaises(ValueError):
+            validate_rules(dup_rules)
 
 
 if __name__ == "__main__":

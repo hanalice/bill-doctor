@@ -90,7 +90,7 @@ def _collect_cc_pdfs(cc_dirs):
 
 
 def _load_existing_csv(path):
-    """读取已存在的标准 13 列年度合并明细账 CSV，用于季度/半年增量合并。"""
+    """读取已存在的 13 列或 15 列年度合并明细账 CSV，用于季度/半年增量合并。"""
     rows = []
     with open(path, 'r', encoding='utf-8-sig') as f:
         for r in csv.DictReader(f):
@@ -108,6 +108,8 @@ def _load_existing_csv(path):
                 'counterparty': r['交易对方'].strip(),
                 'item': r['商品/摘要'].strip(),
                 'remark': r['备注'].strip(),
+                'tier': r.get('刚性层级', '').strip(),
+                'one_off': r.get('一次性大件', '否').strip() or '否',
             })
     return rows
 
@@ -156,6 +158,14 @@ def _print_console_report(summary, merge_info=None):
         print(f"\n[告警] 发现 {alerts['unknown_cmb_summaries_count']} 笔未知招行摘要，建议补充到 config/rules.json:")
         for u in alerts['unknown_cmb_summaries_sample'][:10]:
             print(f"  {u['date']} | {u['amount']:>10s} | {u['raw_rest']}")
+
+    if alerts.get('uncovered_credit_repayments_count', 0) > 0:
+        items = alerts['uncovered_credit_repayments']
+        total_uncov = sum(Decimal(x['amount']) for x in items)
+        sources = sorted({x['credit_source'] for x in items})
+        print(f"\n[告警] 发现 {len(items)} 笔未导入账单明细的信用还款（合计 {total_uncov:,.2f} 元，涉及: {', '.join(sources)}），已按消费计入以防漏记，建议补导对应账单:")
+        for u in items[:10]:
+            print(f"  {u['date']} | {u['amount']:>10s} | {u['credit_source']} | {u['counterparty']}")
 
     if alerts['large_other_consumption_count'] > 0:
         print(f"\n[告警] 发现 {alerts['large_other_consumption_count']} 笔 >=300 元的「其他日常消费」，建议核查归类:")

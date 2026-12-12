@@ -17,8 +17,37 @@ import glob
 import json
 import os
 import re
+import sys
 from collections import defaultdict
 from decimal import Decimal
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from finance_pipeline.engine import (
+    NON_RECURRING_OTHER_INCOME_CAT2,
+    VALID_RECORD_TIERS,
+    compute_one_off,
+    get_one_off_threshold,
+    load_rules,
+    lookup_rule_meta,
+)
+
+
+def _load_fallback_rules(root_dir):
+    """加载用于回查 13 列旧账本的规则配置（优先目录内 rules.json -> 仓库 rules.base.json）。"""
+    candidates = [
+        os.path.join(root_dir, 'config', 'rules.json'),
+        os.path.join(os.path.dirname(SCRIPT_DIR), 'config', 'rules.base.json'),
+    ]
+    for p in candidates:
+        if os.path.isfile(p):
+            try:
+                return load_rules(p)
+            except ValueError:
+                continue
+    return {'consumption_rules': [], 'analysis': {'one_off_threshold': 3000}}
 
 
 def _discover_yearly_csvs(root_dir):
@@ -31,26 +60,41 @@ def _discover_yearly_csvs(root_dir):
     return found
 
 
-def _aggregate_year(year, path):
-    """聚合单年明细账的核心指标、消费类目、亲友互转与逐月明细。"""
+def _aggregate_year(year, path, rules=None):
+    """聚合单年明细账（兼容 13 列与 15 列）的核心指标、消费类目、刚性结构、税费与逐月明细。"""
+    if rules is None:
+        rules = _load_fallback_rules(os.path.dirname(os.path.abspath(path)))
+    threshold = get_one_off_threshold(rules)
+
     with open(path, 'r', encoding='utf-8-sig') as f:
-        rows = list(csv.DictReader(f))
+        reader = csv.DictReader(f)
+        fieldnames = reader.fieldnames or []
+        has_tier_col = '刚性层级' in fieldnames
+        has_one_off_col = '一次性大件' in fieldnames
+        rows = list(reader)
 
     by_scope = defaultdict(Decimal)
     cons_by_cat = defaultdict(Decimal)
+    cons_by_tier = defaultdict(Decimal)
+    inv_by_cat2 = defaultdict(Decimal)
     fam_by_person = defaultdict(lambda: {'in': Decimal('0'), 'out': Decimal('0'), 'net': Decimal('0')})
     monthly = defaultdict(lambda: {
         'income': Decimal('0'), 'debt': Decimal('0'), 'cons': Decimal('0'),
-        'sunk': Decimal('0'), 'fam': Decimal('0')
+        'sunk': Decimal('0'), 'fam': Decimal('0'), 'tax': Decimal('0')
     })
     months = set()
-    special_income = Decimal('0')
+    non_recurring_other_in = Decimal('0')
+    one_off_cons = Decimal('0')
+    uncovered_cc_count = 0
+    uncovered_cc_amt = Decimal('0')
 
     for r in rows:
         net = Decimal(r['净影响(元)'].strip())
+        amount = Decimal(r['金额(元)'].strip())
         scope = r['归属口径'].strip()
         cat1 = r['一级分类'].strip()
         cat2 = r['二级分类'].strip()
+        direction = r['收支方向'].strip()
         m = r['月份'].strip()
         months.add(m)
         by_scope[scope] += net
@@ -62,8 +106,26 @@ def _aggregate_year(year, path):
         elif scope == '真实消费':
             cons_by_cat[cat1] += -net
             monthly[m]['cons'] += -net
+            if cat2 == '他行信用卡还款(明细未导入)':
+                uncovered_cc_count += 1
+                uncovered_cc_amt += -net
+            tier = r.get('刚性层级', '').strip() if has_tier_col else ''
+            one_off = r.get('一次性大件', '').strip() if has_one_off_col else ''
+            if not tier or not one_off:
+                looked_tier, looked_rec = lookup_rule_meta(rules, cat1, cat2)
+                if not tier:
+                    tier = looked_tier
+                if not one_off:
+                    one_off = compute_one_off(scope, direction, amount, cat1, cat2, looked_rec, threshold)
+            cons_by_tier[tier if tier in VALID_RECORD_TIERS else '未分层'] += -net
+            if one_off == '是':
+                one_off_cons += -net
         elif scope == '沉没成本(亲友转出)':
             monthly[m]['sunk'] += -net
+        elif scope == '税费与政务':
+            monthly[m]['tax'] += -net
+        elif scope == '投资理财变动':
+            inv_by_cat2[cat2] += -net
         elif scope == '亲友互转':
             monthly[m]['fam'] += net
             if net >= 0:
@@ -71,14 +133,18 @@ def _aggregate_year(year, path):
             else:
                 fam_by_person[cat2]['out'] += -net
             fam_by_person[cat2]['net'] += net
-        elif scope == '其他收入' and ('生育津贴' in cat2 or '医保基金' in cat2):
-            special_income += net
+        elif scope == '其他收入' and (
+            cat2 in NON_RECURRING_OTHER_INCOME_CAT2 or '生育津贴' in cat2 or '医保基金' in cat2 or '公积金' in cat2 or '保险理赔' in cat2
+        ):
+            non_recurring_other_in += net
 
     income = by_scope['主业收入']
+    other_in = by_scope['其他收入']
     loan_in = by_scope['融资借贷']
     debt_out = -by_scope['债务偿还']
     cons_out = -by_scope['真实消费']
     sunk_out = -by_scope['沉没成本(亲友转出)']
+    tax_out = -by_scope['税费与政务']
     fam_net = by_scope['亲友互转']
     inv_net_in = -by_scope['投资理财变动']
     month_cnt = max(len(months), 1)
@@ -92,13 +158,20 @@ def _aggregate_year(year, path):
         'dateMin': min((r['记账日期'] for r in rows), default=''),
         'dateMax': max((r['记账日期'] for r in rows), default=''),
         'income': float(income),
-        'extraIncome': float(special_income),
+        'otherIncome': float(other_in),
+        'extraIncome': float(non_recurring_other_in),
         'loan': float(loan_in),
         'debt': float(debt_out),
         'cons': float(cons_out),
+        'oneOffCons': float(one_off_cons),
         'sunk': float(sunk_out),
+        'tax': float(tax_out),
         'famNet': float(fam_net),
         'invNetIn': float(inv_net_in),
+        'invByCat2': {k: float(v) for k, v in inv_by_cat2.items()},
+        'consByTier': {t: float(cons_by_tier[t]) for t in VALID_RECORD_TIERS},
+        'uncoveredCcCount': uncovered_cc_count,
+        'uncoveredCcAmt': float(uncovered_cc_amt),
         'famByPerson': {
             k: {'in': float(v['in']), 'out': float(v['out']), 'net': float(v['net'])}
             for k, v in fam_by_person.items()
@@ -113,6 +186,7 @@ def _aggregate_year(year, path):
                 'debt': float(monthly[m]['debt']),
                 'cons': float(monthly[m]['cons']),
                 'sunk': float(monthly[m]['sunk']),
+                'tax': float(monthly[m]['tax']),
                 'fam': float(monthly[m]['fam']),
             }
             for m in sorted(months)
@@ -316,16 +390,29 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     document.getElementById('page-title').textContent = `Bill Doctor · 个人财务健康度与跨年趋势看板（${firstY} – ${lastY}）`;
     document.getElementById('page-sub').textContent = `数据源：自动聚合 ${DATA.length} 个年度合并明细账 CSV · 共 ${DATA.reduce((s, d) => s + d.rowCount, 0).toLocaleString('zh-CN')} 条去重记录`;
 
-    const totInc = DATA.reduce((s, d) => s + d.income + d.extraIncome, 0);
+    const totInc = DATA.reduce((s, d) => s + d.income + d.otherIncome, 0);
     const totCons = DATA.reduce((s, d) => s + d.cons, 0);
     const totSunk = DATA.reduce((s, d) => s + d.sunk, 0);
+    const totTax = DATA.reduce((s, d) => s + (d.tax || 0), 0);
+    const totDebt = DATA.reduce((s, d) => s + d.debt, 0);
+    const totFcf = totInc - totCons - totDebt - totSunk - totTax;
     const totFam = DATA.reduce((s, d) => s + d.famNet, 0);
+    const totUncovCc = DATA.reduce((s, d) => s + (d.uncoveredCcCount || 0), 0);
+    const totUncovAmt = DATA.reduce((s, d) => s + (d.uncoveredCcAmt || 0), 0);
+
+    if (totUncovCc > 0) {
+      const warn = document.createElement('div');
+      warn.className = 'tip';
+      warn.style.cssText = 'margin-bottom:14px;border-color:var(--warning);color:var(--warning);font-weight:600;';
+      warn.textContent = `⚠ 提示：检测到 ${totUncovCc} 笔未导入账单明细的信用还款（合计 ${fmtMoney(totUncovAmt)}），已整笔计入消费以防漏记，建议补导对应信用卡账单。`;
+      document.querySelector('.wrap').insertBefore(warn, document.getElementById('kpi-grid'));
+    }
 
     const kpis = [
-      { t: `${DATA.length} 年累计创收（含专项）`, v: '¥' + fmtW(totInc), s: `最新周期 ${lastY}：¥${fmtW(DATA[DATA.length - 1].income)}`, c: 'var(--success)' },
-      { t: `${DATA.length} 年累计真实生活消费`, v: '¥' + fmtW(totCons), s: `占总创收 ${totInc > 0 ? (totCons / totInc * 100).toFixed(1) : '0.0'}%`, c: 'var(--success)' },
-      { t: `${DATA.length} 年累计固定沉没成本`, v: '¥' + fmtW(totSunk), s: `占总创收 ${totInc > 0 ? (totSunk / totInc * 100).toFixed(1) : '0.0'}%`, c: 'var(--c1)' },
-      { t: `${DATA.length} 年亲友互转累计净敞口`, v: (totFam >= 0 ? '+¥' : '-¥') + fmtW(Math.abs(totFam)), s: '已扣除全部转入与转出差值', c: totFam < 0 ? 'var(--error)' : 'var(--success)' }
+      { t: `${DATA.length} 年累计总创收`, v: '¥' + fmtW(totInc), s: `最新周期 ${lastY}：¥${fmtW(DATA[DATA.length - 1].income + DATA[DATA.length - 1].otherIncome)}`, c: 'var(--success)' },
+      { t: `${DATA.length} 年累计真实生活消费`, v: '¥' + fmtW(totCons), s: `税费与政务：¥${fmtW(totTax)} ｜ 固定赡养：¥${fmtW(totSunk)}`, c: 'var(--c1)' },
+      { t: `${DATA.length} 年累计家庭自由现金流 FCF`, v: (totFcf >= 0 ? '+¥' : '-¥') + fmtW(Math.abs(totFcf)), s: `扣沉没与税费后储蓄率 ${totInc > 0 ? (totFcf / totInc * 100).toFixed(1) : '0.0'}%`, c: totFcf < 0 ? 'var(--error)' : 'var(--success)' },
+      { t: `${DATA.length} 年亲友互转累计净敞口`, v: (totFam >= 0 ? '+¥' : '-¥') + fmtW(Math.abs(totFam)), s: '正(+)为净转入，负(-)为净转出', c: totFam < 0 ? 'var(--error)' : 'var(--success)' }
     ];
     const kpiGrid = document.getElementById('kpi-grid');
     kpis.forEach(k => {
@@ -361,9 +448,10 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       const pts = [];
 
       DATA.forEach((d, idx) => {
-        const inc = d.income + (incExtra ? d.extraIncome : 0);
-        const surplus = inc - d.debt - d.cons - d.sunk;
-        const rate = inc > 0 ? (surplus / inc * 100) : 0;
+        const inc = d.income + d.otherIncome - (incExtra ? 0 : d.extraIncome);
+        const tax = d.tax || 0;
+        const fcf = inc - d.debt - d.cons - d.sunk - tax;
+        const rate = inc > 0 ? (fcf / inc * 100) : 0;
         const cx = padL + idx * grpW + grpW / 2;
         const g = svgEl('g', { style: 'cursor:pointer;' });
         g.appendChild(svgEl('rect', { x: padL + idx * grpW + 2, y: padT, width: grpW - 4, height: plotH, fill: 'transparent' }));
@@ -379,8 +467,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         });
         g.appendChild(svgEl('text', { x: cx, y: H - 10, 'text-anchor': 'middle' }, d.monthCount < 12 ? `${d.year}*` : d.year));
         const show = () => {
+          const recurMonthly = (d.cons - (d.oneOffCons || 0)) / d.monthCount;
           document.getElementById('trend-tip').textContent =
-            `${d.label} ｜ 总创收 ${fmtMoney(inc)} ｜ 消费 ${fmtMoney(d.cons)} ｜ 还贷 ${fmtMoney(d.debt)} ｜ 固定沉没 ${fmtMoney(d.sunk)} ｜ 扣沉没后储蓄率 ${rate.toFixed(1)}%`;
+            `${d.label} ｜ 总创收 ${fmtMoney(inc)} ｜ 消费 ${fmtMoney(d.cons)}（日常月均 ${fmtMoney(recurMonthly)}）｜ 还贷 ${fmtMoney(d.debt)} ｜ 固定沉没 ${fmtMoney(d.sunk)} ｜ 税费与政务 ${fmtMoney(tax)} ｜ 家庭FCF ${fmtMoney(fcf)}（储蓄率 ${rate.toFixed(1)}%）`;
         };
         g.addEventListener('mouseenter', show); g.addEventListener('click', show);
         svg.appendChild(g);
@@ -605,8 +694,13 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       });
 
       const d = DATA.find(x => x.year === curYear);
+      const recurAvg = (d.cons - (d.oneOffCons || 0)) / d.monthCount;
+      const tierStr = ['基础刚需', '契约保障', '弹性品质', '未分层']
+        .filter(t => (d.consByTier?.[t] || 0) > 0)
+        .map(t => `${t} ${(d.cons > 0 ? (d.consByTier[t] / d.cons * 100) : 0).toFixed(0)}%`)
+        .join(' / ');
       document.getElementById('drill-summary').textContent =
-        `${d.label}（${d.dateMin} ~ ${d.dateMax}）｜ 主业收入 ${fmtMoney(d.income)} ｜ 真实消费 ${fmtMoney(d.cons)}（月均 ${fmtMoney(d.cons / d.monthCount)}）｜ 固定沉没 ${fmtMoney(d.sunk)} ｜ 亲友互转净额 ${d.famNet >= 0 ? '+' : ''}${fmtMoney(d.famNet)}`;
+        `${d.label}（${d.dateMin} ~ ${d.dateMax}）｜ 主业收入 ${fmtMoney(d.income)} ｜ 真实消费 ${fmtMoney(d.cons)}（全口径月均 ${fmtMoney(d.cons / d.monthCount)} / 日常月均 ${fmtMoney(recurAvg)}）｜ 刚性结构：${tierStr || '无'} ｜ 税费与政务 ${fmtMoney(d.tax || 0)} ｜ 固定沉没 ${fmtMoney(d.sunk)} ｜ 亲友互转净额 ${d.famNet >= 0 ? '+' : ''}${fmtMoney(d.famNet)}`;
 
       const bars = document.getElementById('cons-bars'); bars.replaceChildren();
       const maxAmt = d.consByCat.length ? d.consByCat[0][1] : 1;
@@ -651,10 +745,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     function renderHealth() {
       const latest = DATA[DATA.length - 1];
-      const latestInc = latest.income + latest.extraIncome;
+      const latestInc = latest.income + latest.otherIncome;
+      const latestTax = latest.tax || 0;
       const consRatio = latestInc > 0 ? latest.cons / latestInc : 0;
       const debtRatio = latestInc > 0 ? latest.debt / latestInc : 0;
-      const savRate = latestInc > 0 ? (latestInc - latest.debt - latest.cons - latest.sunk) / latestInc : 0;
+      const savRate = latestInc > 0 ? (latestInc - latest.debt - latest.cons - latest.sunk - latestTax) / latestInc : 0;
       const famRatio = totInc > 0 ? Math.max(0, -totFam) / totInc : 0;
 
       const sCons = Math.round(Math.max(40, Math.min(98, 100 - consRatio * 80)));
@@ -686,7 +781,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       // 基于四维真实指标动态生成行动建议，按得分从低到高排序为 P0 → P3
       const topCat = latest.consByCat[0] || ['日常消费', 0];
-      const latestSav = latestInc - latest.debt - latest.cons - latest.sunk;
+      const latestSav = latestInc - latest.debt - latest.cons - latest.sunk - latestTax;
       const avgDebtVal = latest.debt / latest.monthCount;
       const famOutNet = Math.max(0, -totFam);
 
@@ -745,8 +840,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         actBox.appendChild(card);
       });
 
-      // 自动用最新周期月均消费初始化跑道测算器
-      const avgCons = Math.round((latest.cons / latest.monthCount) / 200) * 200;
+      // 自动用最新周期「剔除一次性大件后的日常月均消费」初始化跑道测算器（分母不含税费）
+      const avgCons = Math.round(((latest.cons - (latest.oneOffCons || 0)) / latest.monthCount) / 200) * 200;
       const avgSunk = Math.round((latest.sunk / latest.monthCount) / 200) * 200;
       const avgDebt = Math.round((latest.debt / latest.monthCount) / 200) * 200;
       document.getElementById('sim-cons').value = Math.min(15000, Math.max(1500, avgCons));
@@ -802,7 +897,8 @@ def main():
     if not csv_list:
         raise FileNotFoundError(f"未在 {args.root} 找到任何 合并财务明细账_YYYY.csv 文件")
 
-    data = [_aggregate_year(y, p) for y, p in csv_list]
+    rules = _load_fallback_rules(args.root)
+    data = [_aggregate_year(y, p, rules=rules) for y, p in csv_list]
     payload = json.dumps(data, ensure_ascii=False)
     html = HTML_TEMPLATE.replace('__FINANCE_DATA_JSON__', payload)
 
