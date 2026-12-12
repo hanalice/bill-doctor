@@ -227,10 +227,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
     <!-- Panel 2 -->
     <section id="panel-transfer" class="card hidden">
-      <strong style="font-size:15px;">亲友互转年度净流出与累计净敞口（万元）</strong>
-      <div class="sub">自动按往来对象汇总全部年度的转出、转入与净差值</div>
+      <strong style="font-size:15px;">亲友互转年度净额与累计净敞口（万元）</strong>
+      <div class="sub">正值(+)向上表示净转入，负值(-)向下表示净转出；悬停或点击任意年份柱条查看逐人精确明细</div>
       <div id="transfer-legend" class="legend"></div>
       <div id="transfer-chart" class="chart-box"></div>
+      <div id="transfer-tip" class="tip">鼠标悬停或点击任意年份柱条查看该年度亲友互转精确明细。</div>
       <div id="transfer-cards" class="grid-3" style="margin-top:12px;"></div>
     </section>
 
@@ -405,76 +406,177 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         }
       });
       const people = Object.keys(personAgg).sort((a, b) => personAgg[a].net - personAgg[b].net);
+      const totalCum = DATA.reduce((s, d) => s + d.famNet, 0);
+      const cumColor = totalCum < 0 ? 'var(--error)' : 'var(--success)';
+      const fmtSignedW = (w, digits = 1) => {
+        if (Math.abs(w) < 0.005) return '0万';
+        return `${w > 0 ? '+' : '-'}${Math.abs(w).toFixed(digits)}万`;
+      };
+      const fmtSignedMoney = (v) => `${v > 0 ? '+' : (v < 0 ? '-' : '')}${fmtMoney(Math.abs(v))}`;
 
       const leg = document.getElementById('transfer-legend'); leg.replaceChildren();
       people.forEach((p, idx) => {
         const sp = document.createElement('span');
         const dt = document.createElement('span'); dt.className = 'dot'; dt.style.background = PALETTE[idx % PALETTE.length];
-        sp.append(dt, document.createTextNode(`${p}（净流出）`));
+        sp.append(dt, document.createTextNode(`${p}（+转入 / -转出）`));
         leg.appendChild(sp);
       });
       const spL = document.createElement('span');
-      const ld = document.createElement('span'); ld.className = 'line-dot'; ld.style.background = 'var(--error)';
-      spL.append(ld, document.createTextNode('多年累计净敞口'));
+      const ld = document.createElement('span'); ld.className = 'line-dot'; ld.style.background = cumColor;
+      spL.append(ld, document.createTextNode('多年累计净额（右轴）'));
       leg.appendChild(spL);
 
       const box = document.getElementById('transfer-chart'); box.replaceChildren();
-      const W = 760, H = 250, padL = 48, padR = 56, padT = 22, padB = 34;
+      const tipEl = document.getElementById('transfer-tip');
+      const W = 760, H = 264, padL = 56, padR = 64, padT = 26, padB = 34;
       const plotW = W - padL - padR, plotH = H - padT - padB;
 
-      let maxBar = 20, cumMax = 20, running = 0;
-      DATA.forEach(d => {
-        const yearOut = people.reduce((s, p) => s + Math.max(0, -(d.famByPerson[p]?.net || 0)) / 10000, 0);
-        if (yearOut + 8 > maxBar) maxBar = Math.ceil((yearOut + 8) / 10) * 10;
-        running += (-d.famNet) / 10000;
-        if (running > cumMax) cumMax = running;
+      let barPosRaw = 0, barNegRaw = 0, cumPosRaw = 0, cumNegRaw = 0, running = 0;
+      const yearMeta = DATA.map(d => {
+        let posSum = 0, negSum = 0, yearIn = 0, yearOut = 0;
+        people.forEach(p => {
+          const item = d.famByPerson[p];
+          if (!item) return;
+          yearIn += item.in || 0;
+          yearOut += item.out || 0;
+          const nw = (item.net || 0) / 10000;
+          if (nw > 0) posSum += nw;
+          else if (nw < 0) negSum += Math.abs(nw);
+        });
+        barPosRaw = Math.max(barPosRaw, posSum);
+        barNegRaw = Math.max(barNegRaw, negSum);
+        running += d.famNet / 10000;
+        cumPosRaw = Math.max(cumPosRaw, Math.max(0, running));
+        cumNegRaw = Math.max(cumNegRaw, Math.max(0, -running));
+        return { d, yearIn, yearOut, cumW: running };
       });
-      const maxCum = Math.max(20, Math.ceil((cumMax + 15) / 20) * 20);
+
+      const niceCeil = (v) => {
+        if (v <= 0) return 0;
+        const step = v > 40 ? 20 : (v > 10 ? 10 : 5);
+        return Math.ceil((v * 1.15) / step) * step;
+      };
+      const hasPos = barPosRaw > 0 || cumPosRaw > 0;
+      const hasNeg = barNegRaw > 0 || cumNegRaw > 0;
+      let barPosMax = niceCeil(barPosRaw) || (hasPos ? 10 : 0);
+      let barNegMax = niceCeil(barNegRaw) || (hasNeg ? 10 : 0);
+      let cumPosMax = niceCeil(cumPosRaw) || (hasPos ? 10 : 0);
+      let cumNegMax = niceCeil(cumNegRaw) || (hasNeg ? 10 : 0);
+      if (!hasPos && !hasNeg) { barPosMax = 10; cumPosMax = 10; }
+
+      // 双轴共享同一条 0 轴：0 轴上方严格为 +（净转入），下方严格为 -（净转出）
+      let posH = 0, negH = 0;
+      if (hasPos && hasNeg) {
+        const ratio = Math.max(barPosMax / (barPosMax + barNegMax), cumPosMax / (cumPosMax + cumNegMax));
+        const clamped = Math.max(0.28, Math.min(0.72, ratio));
+        posH = plotH * clamped;
+        negH = plotH - posH;
+      } else if (hasNeg) {
+        posH = 0; negH = plotH;
+      } else {
+        posH = plotH; negH = 0;
+      }
+      const zeroY = padT + posH;
+      const yFromBar = (w) => w >= 0
+        ? (barPosMax > 0 ? zeroY - (w / barPosMax) * posH : zeroY)
+        : (barNegMax > 0 ? zeroY + (Math.abs(w) / barNegMax) * negH : zeroY);
+      const yFromCum = (w) => w >= 0
+        ? (cumPosMax > 0 ? zeroY - (w / cumPosMax) * posH : zeroY)
+        : (cumNegMax > 0 ? zeroY + (Math.abs(w) / cumNegMax) * negH : zeroY);
+
       const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, style: 'width:100%;min-width:560px;height:auto;' });
 
-      const step = maxBar > 40 ? 20 : 10;
-      for (let v = 0; v <= maxBar; v += step) {
-        const y = padT + plotH - (v / maxBar) * plotH;
-        svg.appendChild(svgEl('line', { x1: padL, x2: W - padR, y1: y, y2: y, stroke: 'var(--border)', 'stroke-dasharray': v === 0 ? '' : '3,3' }));
-        svg.appendChild(svgEl('text', { x: padL - 6, y: y + 4, 'text-anchor': 'end' }, `${v}万`));
-      }
-      for (const cv of [0, Math.round(maxCum / 2), maxCum]) {
-        const y = padT + plotH - (cv / maxCum) * plotH;
-        svg.appendChild(svgEl('text', { x: W - padR + 6, y: y + 4, 'text-anchor': 'start', style: 'fill:var(--error)' }, `-${cv}万`));
-      }
+      // 绘制网格线与左轴（单年净额）
+      const leftTicks = [0];
+      if (posH > 0 && barPosMax > 0) leftTicks.push(barPosMax / 2, barPosMax);
+      if (negH > 0 && barNegMax > 0) leftTicks.push(-barNegMax / 2, -barNegMax);
+      leftTicks.forEach(tv => {
+        const y = yFromBar(tv);
+        const isZero = tv === 0;
+        svg.appendChild(svgEl('line', {
+          x1: padL, x2: W - padR, y1: y, y2: y,
+          stroke: isZero ? 'var(--muted)' : 'var(--border)',
+          'stroke-width': isZero ? 1.2 : 1,
+          'stroke-dasharray': isZero ? '' : '3,3'
+        }));
+        svg.appendChild(svgEl('text', { x: padL - 6, y: y + 4, 'text-anchor': 'end' }, fmtSignedW(tv, 0)));
+      });
+
+      // 绘制右轴（多年累计净额）
+      const rightTicks = [0];
+      if (posH > 0 && cumPosMax > 0) rightTicks.push(cumPosMax / 2, cumPosMax);
+      if (negH > 0 && cumNegMax > 0) rightTicks.push(-cumNegMax / 2, -cumNegMax);
+      rightTicks.forEach(cv => {
+        const y = yFromCum(cv);
+        const tickColor = cv > 0 ? 'var(--success)' : (cv < 0 ? 'var(--error)' : 'var(--muted)');
+        svg.appendChild(svgEl('text', { x: W - padR + 6, y: y + 4, 'text-anchor': 'start', style: `fill:${tickColor}` }, fmtSignedW(cv, 0)));
+      });
 
       const grpW = plotW / DATA.length;
-      let cum = 0;
       const pts = [];
-      DATA.forEach((d, idx) => {
+      const showDetail = (meta) => {
+        const { d, yearIn, yearOut, cumW } = meta;
+        const perPerson = people
+          .map(p => ({ p, v: d.famByPerson[p] }))
+          .filter(x => x.v && (x.v.in > 0 || x.v.out > 0))
+          .map(x => `${x.p} ${fmtSignedMoney(x.v.net)}（转入${fmtW(x.v.in)}/转出${fmtW(x.v.out)}）`)
+          .join('；');
+        const dirText = d.famNet > 0 ? '净转入' : (d.famNet < 0 ? '净转出' : '收支平衡');
+        tipEl.textContent =
+          `${d.label} ｜ 当年亲友互转 ${fmtSignedMoney(d.famNet)}（${dirText}｜转入 ${fmtMoney(yearIn)} / 转出 ${fmtMoney(yearOut)}）｜ 截至当年累计 ${fmtSignedW(cumW, 2)}${perPerson ? ' ｜ 明细：' + perPerson : ''}`;
+      };
+
+      yearMeta.forEach((meta, idx) => {
+        const { d, cumW } = meta;
         const cx = padL + idx * grpW + grpW / 2;
-        cum += (-d.famNet) / 10000;
         const bw = 24;
-        let accH = 0;
+        const g = svgEl('g', { style: 'cursor:pointer;' });
+        // 整列透明热区，确保即使某年柱条很矮或为 0 也能轻松悬停/点击
+        g.appendChild(svgEl('rect', {
+          x: padL + idx * grpW + 2, y: padT, width: Math.max(grpW - 4, 24), height: plotH,
+          fill: 'transparent'
+        }));
+
+        let accPosY = zeroY, accNegY = zeroY;
         people.forEach((p, pi) => {
-          const v = Math.max(0, -(d.famByPerson[p]?.net || 0)) / 10000;
-          if (v > 0) {
-            const h = (v / maxBar) * plotH;
-            svg.appendChild(svgEl('rect', { x: cx - bw / 2, y: padT + plotH - accH - h, width: bw, height: h, rx: 2, fill: PALETTE[pi % PALETTE.length] }));
-            accH += h;
+          const nw = (d.famByPerson[p]?.net || 0) / 10000;
+          if (nw > 0 && barPosMax > 0) {
+            const h = (nw / barPosMax) * posH;
+            accPosY -= h;
+            g.appendChild(svgEl('rect', { x: cx - bw / 2, y: accPosY, width: bw, height: h, rx: 2, fill: PALETTE[pi % PALETTE.length] }));
+          } else if (nw < 0 && barNegMax > 0) {
+            const h = (Math.abs(nw) / barNegMax) * negH;
+            g.appendChild(svgEl('rect', { x: cx - bw / 2, y: accNegY, width: bw, height: h, rx: 2, fill: PALETTE[pi % PALETTE.length] }));
+            accNegY += h;
           }
         });
+
         if (d.loan > 0) {
-          svg.appendChild(svgEl('text', { x: cx, y: padT + plotH - accH - 6, 'text-anchor': 'middle', style: 'fill:var(--warning);font-weight:600;' }, `借${(d.loan/10000).toFixed(0)}万`));
+          g.appendChild(svgEl('text', { x: cx, y: Math.max(padT + 10, accPosY - 6), 'text-anchor': 'middle', style: 'fill:var(--warning);font-weight:600;' }, `借${(d.loan/10000).toFixed(0)}万`));
         }
-        svg.appendChild(svgEl('text', { x: cx, y: H - 10, 'text-anchor': 'middle' }, d.monthCount < 12 ? `${d.year}*` : d.year));
-        pts.push({ x: cx, y: padT + plotH - (Math.max(0, cum) / maxCum) * plotH, cum });
+        g.appendChild(svgEl('text', { x: cx, y: H - 10, 'text-anchor': 'middle' }, d.monthCount < 12 ? `${d.year}*` : d.year));
+        g.addEventListener('mouseenter', () => showDetail(meta));
+        g.addEventListener('click', () => showDetail(meta));
+        svg.appendChild(g);
+
+        pts.push({ x: cx, y: yFromCum(cumW), cum: cumW, meta });
       });
 
       const pathD = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-      svg.appendChild(svgEl('path', { d: pathD, fill: 'none', stroke: 'var(--error)', 'stroke-width': 2.2 }));
+      svg.appendChild(svgEl('path', { d: pathD, fill: 'none', stroke: cumColor, 'stroke-width': 2.2, 'pointer-events': 'none' }));
       pts.forEach((p, i) => {
-        svg.appendChild(svgEl('circle', { cx: p.x, cy: p.y, r: 3.5, fill: 'var(--error)', stroke: 'var(--card)', 'stroke-width': 1.5 }));
+        const ptColor = p.cum < 0 ? 'var(--error)' : 'var(--success)';
+        const dot = svgEl('circle', { cx: p.x, cy: p.y, r: 4, fill: ptColor, stroke: 'var(--card)', 'stroke-width': 1.5, style: 'cursor:pointer;' });
+        dot.addEventListener('mouseenter', () => showDetail(p.meta));
+        dot.addEventListener('click', () => showDetail(p.meta));
+        svg.appendChild(dot);
         if (i === pts.length - 1 || (pts.length >= 4 && i === Math.floor(pts.length / 2))) {
-          svg.appendChild(svgEl('text', { x: p.x, y: p.y - 8, 'text-anchor': 'middle', style: 'fill:var(--error);font-weight:600;' }, `-${p.cum.toFixed(0)}万`));
+          const labelY = p.y < padT + 16 ? p.y + 15 : p.y - 8;
+          svg.appendChild(svgEl('text', { x: p.x, y: labelY, 'text-anchor': 'middle', style: `fill:${ptColor};font-weight:600;pointer-events:none;` }, fmtSignedW(p.cum, 1)));
         }
       });
       box.appendChild(svg);
+      if (yearMeta.length > 0) showDetail(yearMeta[yearMeta.length - 1]);
 
       const cards = document.getElementById('transfer-cards'); cards.replaceChildren();
       people.forEach(name => {
@@ -485,7 +587,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         const b = document.createElement('div'); b.style.cssText = 'font-weight:600;margin-top:4px;'; b.textContent = `转出 ${fmtW(v.out)} ｜ 转入 ${fmtW(v.in)}`;
         const n = document.createElement('div'); n.style.cssText = 'font-family:monospace;margin-top:2px;font-weight:600;';
         n.style.color = v.net < 0 ? 'var(--error)' : 'var(--success)';
-        n.textContent = `净敞口：${v.net >= 0 ? '+' : '-'}${fmtW(Math.abs(v.net))}`;
+        const dirTag = v.net > 0 ? '净转入' : (v.net < 0 ? '净转出' : '已结清');
+        n.textContent = `累计净额：${v.net >= 0 ? '+' : '-'}${fmtW(Math.abs(v.net))}（${dirTag}）`;
         div.append(h, b, n); cards.appendChild(div);
       });
     }
