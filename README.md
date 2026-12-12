@@ -119,6 +119,7 @@ python3 scripts/build_dashboard.py
 
 ## 进阶文档与参与贡献
 
+* **分类体系与规则设计白皮书（通俗版）**：[docs/RULES_DESIGN.md](docs/RULES_DESIGN.md)（5 分钟看懂四口袋资金口径、12 个消费大类、防误吸排除词与一次性大件双基线；文末附面向专业用户的 [底层金融概念建模与多视角审阅](docs/advanced/FINANCIAL_DOMAIN_MODEL.md)）
 * **指标口径、评分模型与 FAQ**：[docs/METRICS_AND_FAQ.md](docs/METRICS_AND_FAQ.md)（解释为何拆解创收/真实消费/沉没成本/亲友互转、与竞品差异、Dashboard 四维评分与安全跑道公式）
 * **命令行与参数完整手册**：[docs/CLI.md](docs/CLI.md)（含全部脚本参数表、季度 `--merge-existing` 追加与看板自定义路径用法）
 * **参与贡献与隐私规范**：[docs/CONTRIBUTING.md](docs/CONTRIBUTING.md)（欢迎新增银行解析器、扩充通用词库与优化看板；含物理隔离与双重隐私门禁说明）
