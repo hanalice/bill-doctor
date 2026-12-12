@@ -79,7 +79,7 @@ ln -s ~/bill-doctor/.agents/skills ./.agents/skills
 
 此后在 `~/finance` 中运行的所有命令会自动读取 `~/finance/config/rules.json` 与个人数据，个人隐私永不进入开源仓库。
 
-**推荐配置继承写法（零同步维护成本）**：在 `~/finance/config/rules.json` 顶层加上 `"extends": "base"`，即可自动继承本仓库 `config/rules.example.json` 的全部通用大类与词库，个人文件只需填写姓名/卡号/亲友名单、`manual_overrides` 及个人独有商户词（详见 [docs/CLI.md](docs/CLI.md#4-规则配置继承extends)）。
+**推荐配置继承写法（默认已内置，零同步维护成本）**：`config/rules.example.json` 顶层已默认声明 `"extends": "base"`，会自动继承本仓库 `config/rules.base.json` 的全部通用大类与词库，个人 `config/rules.json` 只需填写姓名/卡号/亲友名单、`manual_overrides` 及个人独有商户词（详见 [docs/CLI.md](docs/CLI.md#4-规则配置继承extends)）。
 
 </details>
 

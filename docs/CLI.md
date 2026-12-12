@@ -125,6 +125,6 @@ python3 scripts/build_dashboard.py --root ~/finance --out ~/finance/finance_dash
 ```
 
 ### 合并规则说明
-* `"extends": "base"` 会自动定位 `bill-doctor/config/rules.example.json`（也支持填写相对路径或绝对路径）。
+* `"extends": "base"` 会自动定位 `bill-doctor/config/rules.base.json`（也支持填写相对路径或绝对路径）。
 * **个人隐私段完全覆写**：`owner`、`primary_income`、`sunk_cost_people`、`family_transfer_people`、`other_income_counterparties`、`gift_allowance_keywords`、`suspect_merchant_keywords`、`manual_overrides` 完全以个人 `rules.json` 为准，绝不会混入基座示例数据。
 * **通用词库与消费大类自动并集**：`cmb_known_summaries`、`investment_keywords`、`debt_repay_keywords` 及 `consumption_rules` 中同名的 `cat1` 大类会自动做保序去重并集，个人只需追加独有商户词即可随基座自动升级。

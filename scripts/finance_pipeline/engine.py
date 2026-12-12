@@ -97,19 +97,28 @@ def _merge_rules(base, override):
     return result
 
 
+def _strip_comment_keys(obj):
+    """递归过滤配置对象中以 _ 开头的说明/注释键，避免污染运行时规则。"""
+    if isinstance(obj, dict):
+        return {k: _strip_comment_keys(v) for k, v in obj.items() if not k.startswith('_')}
+    if isinstance(obj, list):
+        return [_strip_comment_keys(item) for item in obj]
+    return obj
+
+
 def load_rules(config_path):
     """加载个人财务分类与归属规则配置 JSON，支持通过 extends 继承 bill-doctor 通用基座。"""
     with open(config_path, 'r', encoding='utf-8') as f:
-        cfg = json.load(f)
+        cfg = _strip_comment_keys(json.load(f))
 
     extends = cfg.get('extends')
     if not extends:
         return cfg
 
     if extends == 'base':
-        # 自动定位 engine.py 所在开源仓库根目录下的 config/rules.example.json
+        # 自动定位 engine.py 所在开源仓库根目录下的 config/rules.base.json
         repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-        base_path = os.path.join(repo_root, 'config', 'rules.example.json')
+        base_path = os.path.join(repo_root, 'config', 'rules.base.json')
     else:
         base_path = extends if os.path.isabs(extends) else os.path.normpath(
             os.path.join(os.path.dirname(os.path.abspath(config_path)), extends)

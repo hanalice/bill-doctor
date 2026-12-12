@@ -13,7 +13,8 @@
 
 ## 核心目录索引
 
-* `config/rules.example.json`：开箱即用的脱敏分类与归属规则模板（本地真实规则为被忽略的 `config/rules.json`）。
+* `config/rules.base.json`：系统通用词库与消费大类底座（由 `"extends": "base"` 自动继承，普通用户无需修改）。
+* `config/rules.example.json`：极简带中文注释的个人配置模板（默认继承 `rules.base.json`，本地真实规则为被忽略的 `config/rules.json`）。
 * `scripts/run_analysis.py`：四账合一主 CLI（支持 `--merge-existing` 区间幂等合并）。
 * `scripts/finance_pipeline/`：多源账单解析器（`parsers.py`）与去重/分类/统计引擎（`engine.py`）。
 * `scripts/compare_years.py`：多年度财务指标与消费迁移汇总脚本。

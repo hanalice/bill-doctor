@@ -7,7 +7,7 @@
 ## 欢迎的贡献方向
 
 * **新增银行/平台解析器**：在 [scripts/finance_pipeline/parsers.py](../scripts/finance_pipeline/parsers.py) 中扩展工行、建行、农行、中行、交行、广发、浦发、云闪付等账单解析支持。
-* **扩充通用分类词库**：向 [config/rules.example.json](../config/rules.example.json) 补充高频通用商户关键词、常见银行摘要，或优化匹配优先级与防误杀词。
+* **扩充通用分类词库**：向 [config/rules.base.json](../config/rules.base.json) 补充高频通用商户关键词、常见银行摘要，或优化匹配优先级与防误杀词。
 * **优化看板与诊断工作流**：改进 [scripts/build_dashboard.py](../scripts/build_dashboard.py) 的离线图表与交互体验，或完善 `.agents/skills/` 下的分析规范。
 * **缺陷修复与边界兼容**：修复不同年份/版本导出的账单格式变更或跨账单去重边界问题。
 
@@ -47,7 +47,7 @@ ln -s ~/bill-doctor/.agents/skills ./.agents/skills
 
 2. **远端 GitHub Actions 门禁**
 
-   每次 `push` 与 Pull Request 都会自动触发 [.github/workflows/privacy-check.yml](../.github/workflows/privacy-check.yml)，执行全仓库隐私扫描（`bash scripts/check_privacy.sh --all`）、`config/rules.example.json` JSON 校验以及 `scripts/` Python 语法检查。
+   每次 `push` 与 Pull Request 都会自动触发 [.github/workflows/privacy-check.yml](../.github/workflows/privacy-check.yml)，执行全仓库隐私扫描（`bash scripts/check_privacy.sh --all`）、`config/rules.base.json` 与 `config/rules.example.json` JSON 校验以及 `scripts/` Python 语法检查。
 
 ---
 
@@ -59,6 +59,7 @@ ln -s ~/bill-doctor/.agents/skills ./.agents/skills
    ```bash
    bash scripts/check_privacy.sh
    bash scripts/check_privacy.sh --all
+   python3 -m json.tool config/rules.base.json > /dev/null
    python3 -m json.tool config/rules.example.json > /dev/null
    python3 -m py_compile scripts/*.py scripts/finance_pipeline/*.py
    ```
