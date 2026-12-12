@@ -111,6 +111,78 @@ class TestBillDoctorPipeline(unittest.TestCase):
         self.assertEqual(real_spend[0]["amount"], Decimal("88.00"))
         self.assertEqual(cc_stats["cmb_deduped_with_ap_wx"], 1)
 
+    def test_multi_debit_cards_and_ccb_income_routing(self) -> None:
+        """验证多张借记卡去重、建行公司入账主业收入识别及本人他行互转隔离。"""
+        rules = load_rules(str(self.demo_rules))
+        rules["owner"]["debit_cards"] = [
+            {"last4": "0000", "label": "招行储蓄卡(0000)"},
+            {"last4": "5678", "label": "建行储蓄卡(5678)"},
+        ]
+        bank_rows = [
+            {
+                "bank_name": "建设银行",
+                "card_last4": "5678",
+                "card_label": "建行储蓄卡(5678)",
+                "date": "2025-05-10",
+                "month": "2025-05",
+                "currency": "CNY",
+                "amount": Decimal("12000.00"),
+                "balance": Decimal("22000.00"),
+                "summary": "代理付款",
+                "counterparty": "示例科技有限公司",
+            },
+            {
+                "bank_name": "建设银行",
+                "card_last4": "5678",
+                "card_label": "建行储蓄卡(5678)",
+                "date": "2025-05-11",
+                "month": "2025-05",
+                "currency": "CNY",
+                "amount": Decimal("5000.00"),
+                "balance": Decimal("27000.00"),
+                "summary": "电子汇入",
+                "counterparty": "示例用户",
+            },
+            {
+                "bank_name": "建设银行",
+                "card_last4": "5678",
+                "card_label": "建行储蓄卡(5678)",
+                "date": "2025-05-12",
+                "month": "2025-05",
+                "currency": "CNY",
+                "amount": Decimal("-66.00"),
+                "balance": Decimal("26934.00"),
+                "summary": "消费",
+                "counterparty": "支付宝-咖啡",
+            },
+        ]
+        alipay_rows = [
+            {
+                "source": "支付宝",
+                "time": "2025-05-12 09:30:00",
+                "date": "2025-05-12",
+                "month": "2025-05",
+                "category": "餐饮美食",
+                "counterparty": "星巴克咖啡",
+                "item": "美式",
+                "direction": "支出",
+                "amount": Decimal("66.00"),
+                "method": "建设银行储蓄卡(5678)",
+                "status": "交易成功",
+                "remark": "",
+            }
+        ]
+        unified, cc_stats = merge_four_way(bank_rows, alipay_rows, [], {}, rules)
+        primary = [r for r in unified if r["scope"] == "主业收入"]
+        internal = [r for r in unified if r["scope"] == "内部互转"]
+        real_spend = [r for r in unified if r["scope"] == "真实消费"]
+        self.assertEqual(len(primary), 1)
+        self.assertEqual(primary[0]["source"], "建设银行")
+        self.assertEqual(len(internal), 1)
+        self.assertEqual(internal[0]["cat2"], "本人他行互转")
+        self.assertEqual(len(real_spend), 1)
+        self.assertEqual(cc_stats["cmb_deduped_with_ap_wx"], 1)
+
     def test_merge_with_existing_idempotent(self) -> None:
         """验证区间幂等合并：保留区间外旧记录、精准替换区间内新记录。"""
         existing = [

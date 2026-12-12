@@ -1,11 +1,19 @@
 {
   "_说明": "Bill Doctor 个人配置模板。使用方式：cp config/rules.example.json config/rules.json，只需修改下方个人字段即可；通用银行摘要与消费大类词库已通过 extends 自动继承自 config/rules.base.json（以 _ 开头的字段均为注释，引擎加载时自动忽略）。",
   "extends": "base",
-  "_1_必填_基础身份": "用于识别本人的储蓄卡与同名内部互转（如本人支付宝/微信提现到本人招行卡）",
+  "_1_必填_基础身份": "用于识别本人的储蓄卡与同名内部互转（如支付宝/微信提现到本人储蓄卡）。debit_cards 支持单张或多张借记卡（当前解析器支持招行、建行；同时向下兼容旧版 debit_card_last4）。信用卡账单会自动从 PDF 提取卡号，多银行信用卡还款词库已内置于 rules.base.json，无需在此填写信用卡。",
   "owner": {
     "name": "张三",
-    "debit_card_last4": "1234",
-    "debit_card_label": "招行储蓄卡(1234)"
+    "debit_cards": [
+      {
+        "last4": "1234",
+        "label": "招行储蓄卡(1234)"
+      },
+      {
+        "last4": "5678",
+        "label": "建行储蓄卡(5678)"
+      }
+    ]
   },
   "_2_必填_主业收入": "命中 company_keywords 或 summary_keywords 的入账会归类为主业收入",
   "primary_income": {

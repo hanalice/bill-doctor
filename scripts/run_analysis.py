@@ -33,8 +33,8 @@ if SCRIPT_DIR not in sys.path:
 
 from finance_pipeline.parsers import (
     parse_alipay_csv,
+    parse_bank_debit_pdf,
     parse_cc_pdf,
-    parse_cmb_pdf,
     parse_wechat_xlsx,
 )
 from finance_pipeline.engine import (
@@ -64,6 +64,12 @@ def _find_single_file(directory, patterns, label):
     if len(matches) > 1:
         print(f"[警告] {label} 匹配到多个文件，默认使用第一个: {matches}", file=sys.stderr)
     return matches[0]
+
+
+def _collect_debit_pdfs(directory):
+    """扫描目录内所有非信用卡的银行借记卡流水 PDF（支持多银行/多张储蓄卡）。"""
+    pdfs = sorted(glob.glob(os.path.join(directory, '*.pdf')))
+    return [p for p in pdfs if not re.search(r'信用卡账单\.pdf$', os.path.basename(p))]
 
 
 def _collect_cc_pdfs(cc_dirs):
@@ -137,10 +143,13 @@ def _print_console_report(summary, merge_info=None):
     if merge_info:
         print(f"增量合并模式: 保留原账本 {merge_info['kept']} 条 | 替换重叠区间 {merge_info['replaced']} 条 | "
               f"本次新入账 {merge_info['added']} 条")
-    print(f"招行借记卡勾稽: 共 {recon['total_records']} 笔 | 误差 {recon['mismatch_count']} 笔 | "
+    print(f"借记卡勾稽汇总: 共 {recon['total_records']} 笔 | 误差 {recon['mismatch_count']} 笔 | "
           f"期初 {recon['opening_balance']} -> 期末 {recon['closing_balance']}")
+    for acc in recon.get('accounts', []):
+        print(f"  - [{acc.get('bank', '银行')}] {acc['file']} | {acc['total_records']} 笔 | "
+              f"误差 {acc['mismatch_count']} 笔 | 期初 {acc['opening_balance']} -> 期末 {acc['closing_balance']}")
     print(f"信用卡直刷补齐: {cc['direct_count']} 笔 (净额 {cc['direct_net_expense']}) | "
-          f"招行与微/支去重剔除: {cc['cmb_deduped_with_ap_wx']} 笔")
+          f"银行与微/支去重剔除: {cc['cmb_deduped_with_ap_wx']} 笔")
     print("=" * 72)
 
     if alerts['unknown_cmb_summaries_count'] > 0:
@@ -188,7 +197,7 @@ def main():
 
     rules = load_rules(args.config)
 
-    cmb_path = _find_single_file(args.bill_dir, ['*招商*.pdf'], '招行借记卡流水 PDF')
+    debit_pdfs = _collect_debit_pdfs(args.bill_dir)
     alipay_path = _find_single_file(args.bill_dir, ['*支付宝*.csv'], '支付宝交易明细 CSV')
     wechat_path = _find_single_file(args.bill_dir, ['*微信*.xlsx'], '微信支付账单 XLSX')
 
@@ -196,14 +205,36 @@ def main():
     cc_files = _collect_cc_pdfs(cc_dirs)
 
     print(f"读取配置: {args.config}")
-    print(f"  招行借记卡: {cmb_path or '未找到'}")
+    print(f"  银行借记卡: 共 {len(debit_pdfs)} 份 {debit_pdfs if debit_pdfs else '未找到'}")
     print(f"  支付宝 CSV: {alipay_path or '未找到'}")
     print(f"  微信 XLSX : {wechat_path or '未找到'}")
     print(f"  信用卡 PDF: 共 {len(cc_files)} 份")
 
-    cmb, unknown_summaries, cmb_recon = ([], [], {'file': None, 'total_records': 0, 'opening_balance': '0', 'closing_balance': '0', 'mismatch_count': 0, 'mismatches': []})
-    if cmb_path:
-        cmb, unknown_summaries, cmb_recon = parse_cmb_pdf(cmb_path, rules.get('cmb_known_summaries', []))
+    cmb = []
+    unknown_summaries = []
+    account_recons = []
+    for pdf_path in debit_pdfs:
+        recs, unk, recon = parse_bank_debit_pdf(pdf_path, rules.get('cmb_known_summaries', []))
+        cmb.extend(recs)
+        unknown_summaries.extend(unk)
+        account_recons.append(recon)
+
+    if len(account_recons) == 1:
+        cmb_recon = dict(account_recons[0])
+        cmb_recon['accounts'] = account_recons
+    else:
+        total_open = sum((Decimal(a['opening_balance']) for a in account_recons), Decimal('0.00'))
+        total_close = sum((Decimal(a['closing_balance']) for a in account_recons), Decimal('0.00'))
+        all_mismatches = [m for a in account_recons for m in a.get('mismatches', [])]
+        cmb_recon = {
+            'file': ', '.join(a['file'] for a in account_recons) if account_recons else None,
+            'total_records': sum(a['total_records'] for a in account_recons),
+            'opening_balance': str(total_open),
+            'closing_balance': str(total_close),
+            'mismatch_count': sum(a['mismatch_count'] for a in account_recons),
+            'mismatches': all_mismatches[:20],
+            'accounts': account_recons,
+        }
 
     alipay = parse_alipay_csv(alipay_path) if alipay_path else []
     wechat = parse_wechat_xlsx(wechat_path) if wechat_path else []

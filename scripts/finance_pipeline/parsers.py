@@ -1,4 +1,4 @@
-"""多渠道个人账单解析器（招行借记卡 PDF、招行信用卡 PDF、支付宝 CSV、微信 XLSX）。"""
+"""多渠道个人账单解析器（招行/建行借记卡 PDF、招行信用卡 PDF、支付宝 CSV、微信 XLSX）。"""
 
 import csv
 import os
@@ -49,6 +49,7 @@ def parse_cmb_pdf(path, known_summaries):
                     records.append(current_tx)
                 date, curr, amt_s, bal_s, rest = m.groups()
                 current_tx = {
+                    'bank_name': '招商银行',
                     'page': page_idx,
                     'date': date,
                     'month': date[:7],
@@ -110,6 +111,7 @@ def parse_cmb_pdf(path, known_summaries):
     closing_balance = closing_by_curr.get('CNY', Decimal('0.00'))
 
     reconciliation = {
+        'bank': '招商银行',
         'file': os.path.basename(path),
         'total_records': len(records),
         'date_min': records[0]['date'] if records else None,
@@ -120,6 +122,120 @@ def parse_cmb_pdf(path, known_summaries):
         'mismatches': mismatches[:20],
     }
     return records, unknown_summaries, reconciliation
+
+
+def parse_ccb_pdf(path, known_summaries=None):
+    """解析中国建设银行个人活期账户全部交易明细 PDF，并执行逐笔余额勾稽校验。"""
+    reader = PdfReader(path)
+    records = []
+    tx_re = re.compile(
+        r'^(\d+)\s+(\S+)\s+(\d{8})\s+(-?[\d,]+\.\d{2})\s+(-?[\d,]+\.\d{2})(?:\s+(.*))?$'
+    )
+    skip_prefixes = (
+        '中国建设银行个人活期账户全部交易明细',
+        '卡号/账号:',
+        '当前时间段收支金额合计',
+        '序号 摘要',
+        '生成时间：',
+        '温馨提示：',
+        '- 第',
+    )
+
+    card_last4 = None
+    first_page_text = (reader.pages[0].extract_text() or '') if reader.pages else ''
+    m_acct = re.search(r'卡号/账号:(\d+)', first_page_text)
+    if m_acct:
+        card_last4 = m_acct.group(1)[-4:]
+    card_label = f'建行储蓄卡({card_last4})' if card_last4 else '建行储蓄卡'
+
+    known_set = set(known_summaries or [])
+    unknown_summaries = []
+
+    for page_idx, page in enumerate(reader.pages, 1):
+        text = page.extract_text() or ''
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith(skip_prefixes):
+                continue
+            m = tx_re.match(line)
+            if not m:
+                continue
+            _, summary, ymd, amt_s, bal_s, rest = m.groups()
+            date = f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:8]}"
+            raw_rest = (rest or '').strip()
+            cleaned = _normalize_cjk_spaces(re.sub(r'^\*+\s*', '', raw_rest)).strip()
+            # 建行格式通常为 "对方账号/户名"，优先提取 "/" 后的户名以便与规则词库及亲友名单匹配
+            if '/' in cleaned:
+                cp = cleaned.split('/', 1)[1].strip() or cleaned
+            else:
+                cp = cleaned
+            cp = re.sub(r'\s+', ' ', cp).strip()
+            rec = {
+                'bank_name': '建设银行',
+                'card_last4': card_last4,
+                'card_label': card_label,
+                'page': page_idx,
+                'date': date,
+                'month': date[:7],
+                'currency': 'CNY',
+                'amount': Decimal(amt_s.replace(',', '')),
+                'balance': Decimal(bal_s.replace(',', '')),
+                'summary': summary,
+                'counterparty': cp,
+                'raw_rest': f"{summary} {raw_rest}".strip(),
+            }
+            if known_set and summary not in known_set:
+                unknown_summaries.append(rec)
+            records.append(rec)
+
+    # 逐笔余额勾稽校验
+    mismatches = []
+    prev_bal = None
+    opening_balance = Decimal('0.00')
+    closing_balance = Decimal('0.00')
+    for i, r in enumerate(records, start=1):
+        if prev_bal is None:
+            opening_balance = r['balance'] - r['amount']
+        else:
+            expected = prev_bal + r['amount']
+            if expected != r['balance']:
+                mismatches.append({
+                    'index': i,
+                    'page': r['page'],
+                    'date': r['date'],
+                    'currency': 'CNY',
+                    'prev_balance': str(prev_bal),
+                    'amount': str(r['amount']),
+                    'expected': str(expected),
+                    'actual': str(r['balance']),
+                })
+        prev_bal = r['balance']
+        closing_balance = r['balance']
+
+    reconciliation = {
+        'bank': '建设银行',
+        'card_last4': card_last4,
+        'file': os.path.basename(path),
+        'total_records': len(records),
+        'date_min': records[0]['date'] if records else None,
+        'date_max': records[-1]['date'] if records else None,
+        'opening_balance': str(opening_balance),
+        'closing_balance': str(closing_balance),
+        'mismatch_count': len(mismatches),
+        'mismatches': mismatches[:20],
+    }
+    return records, unknown_summaries, reconciliation
+
+
+def parse_bank_debit_pdf(path, known_summaries=None):
+    """根据 PDF 首页特征自动识别银行并分派到对应借记卡解析器（支持招行、建行）。"""
+    reader = PdfReader(path)
+    first_text = (reader.pages[0].extract_text() or '') if reader.pages else ''
+    if '招商银行交易流水' in first_text or '招商银行' in os.path.basename(path):
+        return parse_cmb_pdf(path, known_summaries or [])
+    if '中国建设银行' in first_text or '建设银行' in first_text:
+        return parse_ccb_pdf(path, known_summaries or [])
+    raise ValueError(f"暂不支持该银行流水 PDF 格式（当前支持招商银行、建设银行）: {path}")
 
 
 def parse_cc_pdf(path):

@@ -198,12 +198,30 @@ def classify_consumption(rules, source, cat, cp, item, remark=''):
     return ('其他日常消费', '扫二维码/零星商户')
 
 
+def _collect_owner_debit_cards(owner):
+    """提取配置中本人全部储蓄卡尾号与标签映射（向下兼容单卡 debit_card_last4 与多卡 debit_cards）。"""
+    cards = []
+    seen = set()
+    for item in owner.get('debit_cards', []):
+        last4 = str(item.get('last4', '')).strip()
+        if last4 and last4 not in seen:
+            seen.add(last4)
+            cards.append((last4, item.get('label') or f'储蓄卡({last4})'))
+    legacy_last4 = str(owner.get('debit_card_last4', '')).strip()
+    if legacy_last4 and legacy_last4 not in seen:
+        seen.add(legacy_last4)
+        cards.append((legacy_last4, owner.get('debit_card_label') or f'储蓄卡({legacy_last4})'))
+    return cards
+
+
 def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date=None):
-    """将招行借记卡、支付宝、微信、招行信用卡四账合并，执行去重、防重标记与归属打标。"""
+    """将多银行借记卡、支付宝、微信、信用卡四账合并，执行去重、防重标记与归属打标。"""
     owner = rules['owner']
     owner_name = owner['name']
-    card_last4 = owner['debit_card_last4']
-    card_label = owner['debit_card_label']
+    owner_cards = _collect_owner_debit_cards(owner)
+    card_last4_list = [c[0] for c in owner_cards]
+    card_label_by_last4 = {c[0]: c[1] for c in owner_cards}
+    default_card_label = owner.get('debit_card_label') or (owner_cards[0][1] if owner_cards else '本人储蓄卡')
 
     primary_cfg = rules['primary_income']
     sunk_people = rules.get('sunk_cost_people', [])
@@ -216,14 +234,18 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
 
     unified = []
 
-    # 构造微/支走本储蓄卡扣款的去重池（保留全量用于跨日边界匹配）
+    # 构造微/支走本人任一储蓄卡扣款的去重池（保留全量用于跨日边界匹配）
     ap_wx_debit_pool = []
     for r in alipay:
-        if r['direction'] == '支出' and card_last4 in r['method']:
-            ap_wx_debit_pool.append([r['date'], r['amount'], False])
+        if r['direction'] == '支出':
+            matched_last4 = next((l4 for l4 in card_last4_list if l4 in r['method']), None)
+            if matched_last4:
+                ap_wx_debit_pool.append([r['date'], r['amount'], False, matched_last4])
     for r in wechat:
-        if r['direction'] == '支出' and card_last4 in r['method']:
-            ap_wx_debit_pool.append([r['date'], r['amount'], False])
+        if r['direction'] == '支出':
+            matched_last4 = next((l4 for l4 in card_last4_list if l4 in r['method']), None)
+            if matched_last4:
+                ap_wx_debit_pool.append([r['date'], r['amount'], False, matched_last4])
 
     # 1. 支付宝
     for r in alipay:
@@ -382,7 +404,7 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
         'direct_net_expense': str(cc_added_net),
     }
 
-    # 4. 招商银行借记卡
+    # 4. 银行借记卡流水（支持招商银行、建设银行等多张储蓄卡）
     cmb_deduped_cnt = 0
     for r in cmb:
         if not _in_range(r['date'], start_date, end_date):
@@ -390,19 +412,27 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
         s = r['summary']
         cp = r['counterparty']
         amt = r['amount']
+        bank_name = r.get('bank_name', '招商银行')
+        rec_last4 = r.get('card_last4')
+        card_label = card_label_by_last4.get(rec_last4) or r.get('card_label') or default_card_label
 
         if s in ignore_summaries:
             continue
 
-        # 招行快捷支付类扣款若命中亲友名单，先与微/支储蓄卡扣款池去重，防止通过微/支给亲友转账被双计
+        # 银行快捷/消费类扣款若命中亲友名单，先与微/支储蓄卡扣款池去重，防止通过微/支给亲友转账被双计
         if (
             amt < 0
-            and s in ('快捷支付', '银联快捷支付', '银联无卡自助消费')
+            and s in ('快捷支付', '银联快捷支付', '银联无卡自助消费', '消费')
             and (_match_person(cp, sunk_people) or _match_person(cp, fam_people))
         ):
             matched_early = False
             for p in ap_wx_debit_pool:
-                if not p[2] and p[1] == -amt and _days_diff(r['date'], p[0]) <= 2:
+                if (
+                    not p[2]
+                    and p[1] == -amt
+                    and _days_diff(r['date'], p[0]) <= 2
+                    and (not rec_last4 or p[3] == rec_last4)
+                ):
                     p[2] = True
                     matched_early = True
                     cmb_deduped_cnt += 1
@@ -410,13 +440,17 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
             if matched_early:
                 continue
 
-        # 主业收入（含工资、代发款项、公司汇入汇款/报销津贴）
+        # 主业收入（含专属工资摘要、以及命中公司关键字的银行入账/代理付款/代收付）
         if (
             s in primary_cfg['summary_keywords']
-            or (s in ('转账汇款', '汇入汇款') and any(k in cp for k in primary_cfg['company_keywords']))
+            or (
+                amt > 0
+                and s in ('转账汇款', '汇入汇款', '电子汇入', '代收付', '代理付款', '汇兑')
+                and any(k in cp for k in primary_cfg['company_keywords'])
+            )
         ):
             unified.append({
-                'source': '招商银行', 'date': r['date'], 'month': r['month'],
+                'source': bank_name, 'date': r['date'], 'month': r['month'],
                 'cat1': '主业收入', 'cat2': primary_cfg['cat2_label'],
                 'direction': '收入' if amt > 0 else '支出',
                 'amount': abs(amt), 'net': amt,
@@ -428,7 +462,7 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
         # 融资借贷
         if s == '个贷放款':
             unified.append({
-                'source': '招商银行', 'date': r['date'], 'month': r['month'],
+                'source': bank_name, 'date': r['date'], 'month': r['month'],
                 'cat1': '融资借贷', 'cat2': '招行个贷放款',
                 'direction': '借入', 'amount': amt, 'net': amt,
                 'method': card_label, 'counterparty': cp, 'item': s,
@@ -446,7 +480,7 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
             else:
                 cat2 = f'车贷/分期月供({cp[:12]})'
             unified.append({
-                'source': '招商银行', 'date': r['date'], 'month': r['month'],
+                'source': bank_name, 'date': r['date'], 'month': r['month'],
                 'cat1': '刚性债务偿还', 'cat2': cat2,
                 'direction': '支出' if amt < 0 else '收入', 'amount': abs(amt), 'net': amt,
                 'method': card_label, 'counterparty': cp, 'item': s,
@@ -458,7 +492,7 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
         sunk_name = _match_person(cp, sunk_people)
         if sunk_name:
             unified.append({
-                'source': '招商银行', 'date': r['date'], 'month': r['month'],
+                'source': bank_name, 'date': r['date'], 'month': r['month'],
                 'cat1': '沉没成本-亲友转出', 'cat2': sunk_name,
                 'direction': '收入' if amt > 0 else '支出',
                 'amount': abs(amt), 'net': amt,
@@ -471,7 +505,7 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
         fam_name = _match_person(cp, fam_people)
         if fam_name:
             unified.append({
-                'source': '招商银行', 'date': r['date'], 'month': r['month'],
+                'source': bank_name, 'date': r['date'], 'month': r['month'],
                 'cat1': '亲友往来(互转)', 'cat2': fam_name,
                 'direction': '收入' if amt > 0 else '支出',
                 'amount': abs(amt), 'net': amt,
@@ -494,7 +528,7 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
             else:
                 cat2 = '基金/小金库'
             unified.append({
-                'source': '招商银行', 'date': r['date'], 'month': r['month'],
+                'source': bank_name, 'date': r['date'], 'month': r['month'],
                 'cat1': '投资与理财', 'cat2': cat2,
                 'direction': '赎回/转入' if amt > 0 else '申购/转出',
                 'amount': abs(amt), 'net': amt,
@@ -506,7 +540,7 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
         # 定期/大额存单/结构性存款
         if s in inv_cfg['deposit_summaries']:
             unified.append({
-                'source': '招商银行', 'date': r['date'], 'month': r['month'],
+                'source': bank_name, 'date': r['date'], 'month': r['month'],
                 'cat1': '投资与理财', 'cat2': '定期/大额存单/结构性存款',
                 'direction': '还本' if amt > 0 else '存入',
                 'amount': abs(amt), 'net': amt,
@@ -535,7 +569,7 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
             else:
                 cat2 = '利息/鼓励金/理财分红'
             unified.append({
-                'source': '招商银行', 'date': r['date'], 'month': r['month'],
+                'source': bank_name, 'date': r['date'], 'month': r['month'],
                 'cat1': '其他收入', 'cat2': cat2,
                 'direction': '收入', 'amount': amt, 'net': amt,
                 'method': card_label, 'counterparty': cp, 'item': s,
@@ -550,7 +584,7 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
             or cp in repay_cfg['exact_counterparties']
         ):
             unified.append({
-                'source': '招商银行', 'date': r['date'], 'month': r['month'],
+                'source': bank_name, 'date': r['date'], 'month': r['month'],
                 'cat1': '信用还款(防重标记)',
                 'cat2': s if s in repay_cfg['cmb_summaries'] else cp[:12],
                 'direction': '还款', 'amount': abs(amt), 'net': amt,
@@ -560,13 +594,23 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
             })
             continue
 
-        # 内部账户互转（兼容 2020-2021 姓名后带卡号的格式；6799 已在沉没成本段优先拦截）
+        # 内部账户互转（兼容 2020-2021 姓名后带卡号的格式及建行本人他行互转/支付宝微信提现）
         is_owner_cp = (cp == owner_name or cp.startswith(owner_name + ' '))
         is_internal_kw = any(k in cp for k in rules.get('internal_transfer_keywords', []))
-        is_alipay_withdraw = ('支付宝支付科技' in cp) or ('支付宝（中国）网络技术有限公司' in cp and s in ('银联代付', '网联收款') and amt > 0)
-        is_wechat_withdraw = ('财付通支付科技' in cp and s == '网联收款' and amt > 0)
+        is_alipay_withdraw = (
+            '支付宝支付科技' in cp
+            or ('支付宝（中国）网络技术有限公司' in cp and s in ('银联代付', '网联收款', '银联入账', '支付机构提现') and amt > 0)
+        )
+        is_wechat_withdraw = (
+            '财付通支付科技' in cp
+            and s in ('网联收款', '银联入账', '支付机构提现')
+            and amt > 0
+        )
         if (
-            (is_owner_cp and s in ('汇入汇款', '转账汇款', '网联收款', '行内转账转入', '银联代付', '结售汇即时售汇'))
+            (is_owner_cp and s in (
+                '汇入汇款', '转账汇款', '网联收款', '行内转账转入', '银联代付', '结售汇即时售汇',
+                '电子汇入', '跨行转出', '转账存入', '转账支取', '汇兑',
+            ))
             or is_alipay_withdraw
             or is_wechat_withdraw
             or is_internal_kw
@@ -575,7 +619,7 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
                 cat2 = '支付宝提现'
             elif '网商银行' in cp:
                 cat2 = '网商银行互转'
-            elif '零钱通' in cp:
+            elif '零钱通' in cp or '*钱通' in cp:
                 cat2 = '微信零钱通互转'
             elif s == '结售汇即时售汇':
                 cat2 = '结售汇(外币互转)'
@@ -584,7 +628,7 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
             else:
                 cat2 = '本人他行互转'
             unified.append({
-                'source': '招商银行', 'date': r['date'], 'month': r['month'],
+                'source': bank_name, 'date': r['date'], 'month': r['month'],
                 'cat1': '内部账户互转', 'cat2': cat2,
                 'direction': '转入' if amt > 0 else '转出',
                 'amount': abs(amt), 'net': amt,
@@ -593,20 +637,25 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
             })
             continue
 
-        # 其余招行支出：先与微/支储蓄卡扣款池按金额+2天窗口去重，未命中则作为银行直连消费
+        # 其余银行支出：先与微/支储蓄卡扣款池按金额+2天窗口去重，未命中则作为银行直连消费
         if amt < 0:
             matched = False
             for p in ap_wx_debit_pool:
-                if not p[2] and p[1] == -amt and _days_diff(r['date'], p[0]) <= 2:
+                if (
+                    not p[2]
+                    and p[1] == -amt
+                    and _days_diff(r['date'], p[0]) <= 2
+                    and (not rec_last4 or p[3] == rec_last4)
+                ):
                     p[2] = True
                     matched = True
                     cmb_deduped_cnt += 1
                     break
             if matched:
                 continue
-            cat1, cat2 = classify_consumption(rules, '招商银行', s, cp, s)
+            cat1, cat2 = classify_consumption(rules, bank_name, s, cp, s)
             unified.append({
-                'source': '招商银行(直连)', 'date': r['date'], 'month': r['month'],
+                'source': f'{bank_name}(直连)', 'date': r['date'], 'month': r['month'],
                 'cat1': cat1, 'cat2': cat2, 'direction': '支出',
                 'amount': -amt, 'net': amt,
                 'method': card_label, 'counterparty': cp, 'item': s,
@@ -615,10 +664,10 @@ def merge_four_way(cmb, alipay, wechat, cc_all, rules, start_date=None, end_date
         else:
             if cp == '微信转账':
                 continue
-            cat1, _ = classify_consumption(rules, '招商银行', s, cp, s)
+            cat1, _ = classify_consumption(rules, bank_name, s, cp, s)
             unified.append({
-                'source': '招商银行(直连)', 'date': r['date'], 'month': r['month'],
-                'cat1': cat1, 'cat2': '退款冲销(招行直连)', 'direction': '退款',
+                'source': f'{bank_name}(直连)', 'date': r['date'], 'month': r['month'],
+                'cat1': cat1, 'cat2': f'退款冲销({bank_name}直连)', 'direction': '退款',
                 'amount': amt, 'net': amt,
                 'method': card_label, 'counterparty': cp, 'item': s,
                 'scope': '真实消费', 'remark': ''
