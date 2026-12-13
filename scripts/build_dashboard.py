@@ -249,6 +249,24 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     @media (max-width: 780px) { .grid-4, .grid-2, .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     @media (max-width: 520px) { .grid-4, .grid-2, .grid-3 { grid-template-columns: 1fr; } }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+    .kpi-card { position: relative; }
+    .kpi-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; }
+    .kpi-help {
+      position: relative; flex-shrink: 0; width: 18px; height: 18px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--muted);
+      font-size: 11px; font-weight: 700; line-height: 16px; text-align: center;
+      cursor: pointer; padding: 0; user-select: none;
+    }
+    .kpi-help:hover, .kpi-help.open { border-color: var(--primary); color: var(--primary); }
+    .kpi-pop {
+      display: none; position: absolute; top: 24px; right: 0; width: 256px; z-index: 30;
+      background: var(--card); color: var(--fg); border: 1px solid var(--border);
+      border-radius: 8px; padding: 10px 12px; font-size: 12px; font-weight: 400;
+      line-height: 1.55; text-align: left; box-shadow: 0 8px 24px rgba(15, 23, 42, .14);
+      white-space: pre-line;
+    }
+    .kpi-help:hover .kpi-pop, .kpi-help:focus-within .kpi-pop, .kpi-help.open .kpi-pop { display: block; }
+    .kpi-card:first-child .kpi-pop { right: auto; left: 0; }
     .kpi-val { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; margin: 4px 0 2px; }
     .tabs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; }
     .btn { padding: 7px 14px; border-radius: 7px; border: 1px solid var(--border); background: var(--card); color: var(--fg); font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }
@@ -452,19 +470,59 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     const consSubParts = [`税费与政务：¥${fmtW(totTax)}`, `固定赡养：¥${fmtW(totSunk)}`];
     if (totAsset > 0) consSubParts.push(`资产购置：¥${fmtW(totAsset)}`);
     const kpis = [
-      { t: `${DATA.length} 年累计总创收`, v: '¥' + fmtW(totInc), s: `最新周期 ${lastY}：¥${fmtW(DATA[DATA.length - 1].income + DATA[DATA.length - 1].otherIncome)}`, c: 'var(--success)' },
-      { t: `${DATA.length} 年累计真实生活消费`, v: '¥' + fmtW(totCons), s: consSubParts.join(' ｜ '), c: 'var(--c1)' },
-      { t: `${DATA.length} 年累计家庭自由现金流 FCF`, v: (totFcf >= 0 ? '+¥' : '-¥') + fmtW(Math.abs(totFcf)), s: `扣沉没与税费后储蓄率 ${totInc > 0 ? (totFcf / totInc * 100).toFixed(1) : '0.0'}%`, c: totFcf < 0 ? 'var(--error)' : 'var(--success)' },
-      { t: `${DATA.length} 年亲友互转累计净敞口`, v: (totFam >= 0 ? '+¥' : '-¥') + fmtW(Math.abs(totFam)), s: '正(+)为净转入，负(-)为净转出', c: totFam < 0 ? 'var(--error)' : 'var(--success)' }
+      {
+        t: `${DATA.length} 年累计总创收`,
+        v: '¥' + fmtW(totInc),
+        s: `最新周期 ${lastY}：¥${fmtW(DATA[DATA.length - 1].income + DATA[DATA.length - 1].otherIncome)}`,
+        c: 'var(--success)',
+        tip: '公式：主业收入（工资/奖金 − 个税补税或退薪）+ 其他收入（生育津贴、公积金、礼金、房租、利息等）。\n不含：银行借入款（个贷放款）与亲友转账。'
+      },
+      {
+        t: `${DATA.length} 年累计真实生活消费`,
+        v: '¥' + fmtW(totCons),
+        s: consSubParts.join(' ｜ '),
+        c: 'var(--c1)',
+        tip: '包含：衣食住行、育儿教育、医疗健康、人身保险、日用网购、旅行休闲、人情宴请、养车交通等真实生活净支出（已冲销退款并去重）。\n不含：购房资产购置、贷款月供、固定赡养/社保代缴、税费、亲友互转、内部互转与理财申赎。'
+      },
+      {
+        t: `${DATA.length} 年累计家庭自由现金流 FCF`,
+        v: (totFcf >= 0 ? '+¥' : '-¥') + fmtW(Math.abs(totFcf)),
+        s: `扣沉没与税费后储蓄率 ${totInc > 0 ? (totFcf / totInc * 100).toFixed(1) : '0.0'}%`,
+        c: totFcf < 0 ? 'var(--error)' : 'var(--success)',
+        tip: '公式：总创收 − 真实生活消费 − 刚性还贷 − 固定沉没成本 − 税费与政务。\n含义：扣除一切不可回收支出后，真正留下来可自由支配的净结余（用于储蓄、投资、攒首付或备用金）。'
+      },
+      {
+        t: `${DATA.length} 年亲友互转累计净敞口`,
+        v: (totFam >= 0 ? '+¥' : '-¥') + fmtW(Math.abs(totFam)),
+        s: '正(+)为净转入，负(-)为净转出',
+        c: totFam < 0 ? 'var(--error)' : 'var(--success)',
+        tip: '公式：亲友转入总额 − 转给亲友总额（仅含配置中的双向亲友往来）。\n正数(+)表示净流入，负数(-)表示净流出/垫付敞口；不算消费，但直接影响实际可用现金。'
+      }
     ];
     const kpiGrid = document.getElementById('kpi-grid');
     kpis.forEach(k => {
-      const c = document.createElement('div'); c.className = 'card';
+      const c = document.createElement('div'); c.className = 'card kpi-card';
+      const head = document.createElement('div'); head.className = 'kpi-head';
       const t = document.createElement('div'); t.className = 'sub'; t.textContent = k.t;
+      const help = document.createElement('button');
+      help.type = 'button'; help.className = 'kpi-help'; help.setAttribute('aria-label', `${k.t} 说明`);
+      help.textContent = '?';
+      const pop = document.createElement('div'); pop.className = 'kpi-pop'; pop.textContent = k.tip;
+      help.appendChild(pop);
+      help.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const willOpen = !help.classList.contains('open');
+        document.querySelectorAll('.kpi-help.open').forEach(el => el.classList.remove('open'));
+        if (willOpen) help.classList.add('open');
+      });
+      head.append(t, help);
       const v = document.createElement('div'); v.className = 'kpi-val'; v.textContent = k.v;
       if (k.c === 'var(--error)') v.style.color = k.c;
       const s = document.createElement('div'); s.className = 'sub'; s.style.color = k.c; s.textContent = k.s;
-      c.append(t, v, s); kpiGrid.appendChild(c);
+      c.append(head, v, s); kpiGrid.appendChild(c);
+    });
+    document.addEventListener('click', () => {
+      document.querySelectorAll('.kpi-help.open').forEach(el => el.classList.remove('open'));
     });
 
     function renderTrend() {
