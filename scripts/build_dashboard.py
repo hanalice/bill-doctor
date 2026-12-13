@@ -75,8 +75,11 @@ def _aggregate_year(year, path, rules=None):
 
     by_scope = defaultdict(Decimal)
     cons_by_cat = defaultdict(Decimal)
+    cons_by_cat2 = defaultdict(lambda: defaultdict(Decimal))
     cons_by_tier = defaultdict(Decimal)
     inv_by_cat2 = defaultdict(Decimal)
+    asset_by_cat2 = defaultdict(Decimal)
+    asset_out = Decimal('0')
     fam_by_person = defaultdict(lambda: {'in': Decimal('0'), 'out': Decimal('0'), 'net': Decimal('0')})
     monthly = defaultdict(lambda: {
         'income': Decimal('0'), 'debt': Decimal('0'), 'cons': Decimal('0'),
@@ -105,6 +108,7 @@ def _aggregate_year(year, path, rules=None):
             monthly[m]['debt'] += -net
         elif scope == '真实消费':
             cons_by_cat[cat1] += -net
+            cons_by_cat2[cat1][cat2 or '其他'] += -net
             monthly[m]['cons'] += -net
             if cat2 == '他行信用卡还款(明细未导入)':
                 uncovered_cc_count += 1
@@ -126,6 +130,9 @@ def _aggregate_year(year, path, rules=None):
             monthly[m]['tax'] += -net
         elif scope == '投资理财变动':
             inv_by_cat2[cat2] += -net
+        elif '资产购置' in scope or '大额资本' in scope:
+            asset_out += -net
+            asset_by_cat2[cat2 or cat1 or scope] += -net
         elif scope == '亲友互转':
             monthly[m]['fam'] += net
             if net >= 0:
@@ -169,6 +176,10 @@ def _aggregate_year(year, path, rules=None):
         'famNet': float(fam_net),
         'invNetIn': float(inv_net_in),
         'invByCat2': {k: float(v) for k, v in inv_by_cat2.items()},
+        'assetOut': float(asset_out),
+        'assetByCat2': [
+            [k, float(v)] for k, v in sorted(asset_by_cat2.items(), key=lambda x: -x[1]) if v != 0
+        ],
         'consByTier': {t: float(cons_by_tier[t]) for t in VALID_RECORD_TIERS},
         'uncoveredCcCount': uncovered_cc_count,
         'uncoveredCcAmt': float(uncovered_cc_amt),
@@ -179,6 +190,10 @@ def _aggregate_year(year, path, rules=None):
         'consByCat': [
             [k, float(v)] for k, v in sorted(cons_by_cat.items(), key=lambda x: -x[1])
         ],
+        'consByCat2': {
+            c1: [[c2, float(v)] for c2, v in sorted(sub.items(), key=lambda x: -x[1]) if v != 0]
+            for c1, sub in cons_by_cat2.items()
+        },
         'monthly': [
             {
                 'month': m,
@@ -248,6 +263,16 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     .tip { margin-top: 8px; padding: 8px 12px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); font-size: 12px; font-family: ui-monospace, SFMono-Regular, monospace; color: var(--muted); }
     .bar-row { margin-bottom: 10px; }
     .bar-head { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
+    .bar-row.clickable { cursor: pointer; padding: 4px 6px; margin: 0 -6px 6px; border-radius: 8px; transition: background .12s; }
+    .bar-row.clickable:hover { background: var(--bg); }
+    .sub-bars { margin: 6px 0 2px 12px; padding-left: 10px; border-left: 2px solid var(--border); display: none; }
+    .sub-bars.open { display: block; }
+    .sub-bar-row { margin-bottom: 6px; }
+    .sub-bar-row .bar-head { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+    .sub-bar-row .track { height: 5px; }
+    .tier-stack { display: flex; width: 100%; height: 12px; border-radius: 999px; overflow: hidden; background: var(--bg); margin: 6px 0 8px; }
+    .tier-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; color: var(--muted); }
+    .tier-legend span { display: inline-flex; align-items: center; gap: 5px; }
     .track { width: 100%; height: 8px; border-radius: 999px; background: var(--bg); overflow: hidden; }
     .fill { height: 100%; border-radius: 999px; }
     table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -319,14 +344,29 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <div id="year-pills" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
       </div>
       <div id="drill-summary" class="tip" style="margin-bottom:12px;"></div>
+      <div id="tier-box" style="margin-bottom:14px;">
+        <strong style="font-size:13px;display:block;">消费刚性结构分层</strong>
+        <div id="tier-stack" class="tier-stack"></div>
+        <div id="tier-legend" class="tier-legend"></div>
+      </div>
       <div class="grid-2">
         <div>
-          <strong style="font-size:13px;display:block;margin-bottom:8px;">消费类目分布</strong>
+          <strong style="font-size:13px;display:block;margin-bottom:8px;">消费类目分布 <span style="font-weight:400;color:var(--muted);font-size:11px;">（点击一级类目展开二级明细）</span></strong>
           <div id="cons-bars"></div>
         </div>
         <div style="overflow-x:auto;">
           <strong style="font-size:13px;display:block;margin-bottom:8px;">逐月收支与互转节奏（元）</strong>
           <table id="monthly-table"></table>
+        </div>
+      </div>
+      <div id="drill-extra" class="grid-2 hidden" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+        <div id="inv-tier-box" class="hidden">
+          <strong style="font-size:13px;display:block;margin-bottom:8px;">投资理财净投入分层（元）</strong>
+          <div id="inv-tier-bars"></div>
+        </div>
+        <div id="asset-box" class="hidden">
+          <strong style="font-size:13px;display:block;margin-bottom:8px;">大额资产购置明细（独立于消费）</strong>
+          <div id="asset-bars"></div>
         </div>
       </div>
     </section>
@@ -397,6 +437,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     const totDebt = DATA.reduce((s, d) => s + d.debt, 0);
     const totFcf = totInc - totCons - totDebt - totSunk - totTax;
     const totFam = DATA.reduce((s, d) => s + d.famNet, 0);
+    const totAsset = DATA.reduce((s, d) => s + (d.assetOut || 0), 0);
     const totUncovCc = DATA.reduce((s, d) => s + (d.uncoveredCcCount || 0), 0);
     const totUncovAmt = DATA.reduce((s, d) => s + (d.uncoveredCcAmt || 0), 0);
 
@@ -408,9 +449,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       document.querySelector('.wrap').insertBefore(warn, document.getElementById('kpi-grid'));
     }
 
+    const consSubParts = [`税费与政务：¥${fmtW(totTax)}`, `固定赡养：¥${fmtW(totSunk)}`];
+    if (totAsset > 0) consSubParts.push(`资产购置：¥${fmtW(totAsset)}`);
     const kpis = [
       { t: `${DATA.length} 年累计总创收`, v: '¥' + fmtW(totInc), s: `最新周期 ${lastY}：¥${fmtW(DATA[DATA.length - 1].income + DATA[DATA.length - 1].otherIncome)}`, c: 'var(--success)' },
-      { t: `${DATA.length} 年累计真实生活消费`, v: '¥' + fmtW(totCons), s: `税费与政务：¥${fmtW(totTax)} ｜ 固定赡养：¥${fmtW(totSunk)}`, c: 'var(--c1)' },
+      { t: `${DATA.length} 年累计真实生活消费`, v: '¥' + fmtW(totCons), s: consSubParts.join(' ｜ '), c: 'var(--c1)' },
       { t: `${DATA.length} 年累计家庭自由现金流 FCF`, v: (totFcf >= 0 ? '+¥' : '-¥') + fmtW(Math.abs(totFcf)), s: `扣沉没与税费后储蓄率 ${totInc > 0 ? (totFcf / totInc * 100).toFixed(1) : '0.0'}%`, c: totFcf < 0 ? 'var(--error)' : 'var(--success)' },
       { t: `${DATA.length} 年亲友互转累计净敞口`, v: (totFam >= 0 ? '+¥' : '-¥') + fmtW(Math.abs(totFam)), s: '正(+)为净转入，负(-)为净转出', c: totFam < 0 ? 'var(--error)' : 'var(--success)' }
     ];
@@ -468,8 +511,9 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         g.appendChild(svgEl('text', { x: cx, y: H - 10, 'text-anchor': 'middle' }, d.monthCount < 12 ? `${d.year}*` : d.year));
         const show = () => {
           const recurMonthly = (d.cons - (d.oneOffCons || 0)) / d.monthCount;
+          const assetTag = (d.assetOut || 0) > 0 ? ` ｜ 资产购置 ${fmtMoney(d.assetOut)}` : '';
           document.getElementById('trend-tip').textContent =
-            `${d.label} ｜ 总创收 ${fmtMoney(inc)} ｜ 消费 ${fmtMoney(d.cons)}（日常月均 ${fmtMoney(recurMonthly)}）｜ 还贷 ${fmtMoney(d.debt)} ｜ 固定沉没 ${fmtMoney(d.sunk)} ｜ 税费与政务 ${fmtMoney(tax)} ｜ 家庭FCF ${fmtMoney(fcf)}（储蓄率 ${rate.toFixed(1)}%）`;
+            `${d.label} ｜ 总创收 ${fmtMoney(inc)} ｜ 消费 ${fmtMoney(d.cons)}（日常月均 ${fmtMoney(recurMonthly)}）｜ 还贷 ${fmtMoney(d.debt)} ｜ 固定沉没 ${fmtMoney(d.sunk)} ｜ 税费与政务 ${fmtMoney(tax)}${assetTag} ｜ 家庭FCF ${fmtMoney(fcf)}（储蓄率 ${rate.toFixed(1)}%）`;
         };
         g.addEventListener('mouseenter', show); g.addEventListener('click', show);
         svg.appendChild(g);
@@ -695,27 +739,123 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       const d = DATA.find(x => x.year === curYear);
       const recurAvg = (d.cons - (d.oneOffCons || 0)) / d.monthCount;
-      const tierStr = ['基础刚需', '契约保障', '弹性品质', '未分层']
-        .filter(t => (d.consByTier?.[t] || 0) > 0)
-        .map(t => `${t} ${(d.cons > 0 ? (d.consByTier[t] / d.cons * 100) : 0).toFixed(0)}%`)
-        .join(' / ');
+      const assetSummary = (d.assetOut || 0) > 0 ? ` ｜ 资产购置 ${fmtMoney(d.assetOut)}` : '';
       document.getElementById('drill-summary').textContent =
-        `${d.label}（${d.dateMin} ~ ${d.dateMax}）｜ 主业收入 ${fmtMoney(d.income)} ｜ 真实消费 ${fmtMoney(d.cons)}（全口径月均 ${fmtMoney(d.cons / d.monthCount)} / 日常月均 ${fmtMoney(recurAvg)}）｜ 刚性结构：${tierStr || '无'} ｜ 税费与政务 ${fmtMoney(d.tax || 0)} ｜ 固定沉没 ${fmtMoney(d.sunk)} ｜ 亲友互转净额 ${d.famNet >= 0 ? '+' : ''}${fmtMoney(d.famNet)}`;
+        `${d.label}（${d.dateMin} ~ ${d.dateMax}）｜ 主业收入 ${fmtMoney(d.income)} ｜ 真实消费 ${fmtMoney(d.cons)}（全口径月均 ${fmtMoney(d.cons / d.monthCount)} / 日常月均 ${fmtMoney(recurAvg)}）｜ 税费与政务 ${fmtMoney(d.tax || 0)} ｜ 固定沉没 ${fmtMoney(d.sunk)}${assetSummary} ｜ 亲友互转净额 ${d.famNet >= 0 ? '+' : ''}${fmtMoney(d.famNet)}`;
 
+      // P0: 消费刚性结构可视化三色堆叠条
+      const tierCfg = [
+        { k: '基础刚需', c: 'var(--c1)' },
+        { k: '契约保障', c: 'var(--c6)' },
+        { k: '弹性品质', c: 'var(--c2)' },
+        { k: '未分层', c: '#94a3b8' }
+      ];
+      const tStack = document.getElementById('tier-stack'); tStack.replaceChildren();
+      const tLeg = document.getElementById('tier-legend'); tLeg.replaceChildren();
+      const tierTotal = tierCfg.reduce((s, t) => s + Math.max(0, d.consByTier?.[t.k] || 0), 0);
+      tierCfg.forEach(t => {
+        const val = Math.max(0, d.consByTier?.[t.k] || 0);
+        if (val <= 0) return;
+        const pct = tierTotal > 0 ? (val / tierTotal * 100) : 0;
+        const seg = document.createElement('div');
+        seg.style.cssText = `width:${pct.toFixed(2)}%;background:${t.c};height:100%;`;
+        seg.title = `${t.k}: ${fmtMoney(val)} (${pct.toFixed(1)}%)`;
+        tStack.appendChild(seg);
+        const sp = document.createElement('span');
+        const dot = document.createElement('span'); dot.className = 'dot'; dot.style.background = t.c;
+        sp.append(dot, document.createTextNode(`${t.k} ${fmtMoney(val)} (${pct.toFixed(1)}%)`));
+        tLeg.appendChild(sp);
+      });
+
+      // P0: 一级类目支持点击展开精细二级类目明细
       const bars = document.getElementById('cons-bars'); bars.replaceChildren();
-      const maxAmt = d.consByCat.length ? d.consByCat[0][1] : 1;
+      const maxAmt = d.consByCat.length ? Math.max(...d.consByCat.map(x => Math.abs(x[1])), 1) : 1;
       const cp = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)'];
       d.consByCat.forEach(([name, amt], i) => {
-        const row = document.createElement('div'); row.className = 'bar-row';
+        const subs = (d.consByCat2 && d.consByCat2[name]) ? d.consByCat2[name] : [];
+        const hasSubs = subs.length > 0;
+        const row = document.createElement('div');
+        row.className = 'bar-row' + (hasSubs ? ' clickable' : '');
         const head = document.createElement('div'); head.className = 'bar-head';
-        const l = document.createElement('span'); l.textContent = name;
+        const l = document.createElement('span');
+        const arrow = document.createElement('span');
+        arrow.style.cssText = 'display:inline-block;width:12px;color:var(--muted);transition:transform .15s;';
+        arrow.textContent = hasSubs ? '▸' : '';
+        l.append(arrow, document.createTextNode(name));
         const r = document.createElement('span'); r.style.color = 'var(--muted)'; r.textContent = `${fmtMoney(amt)} (${d.cons > 0 ? (amt / d.cons * 100).toFixed(1) : '0.0'}%)`;
         head.append(l, r);
         const tr = document.createElement('div'); tr.className = 'track';
         const fl = document.createElement('div'); fl.className = 'fill';
-        fl.style.width = `${Math.max(2, amt / maxAmt * 100).toFixed(1)}%`;
+        fl.style.width = `${Math.max(2, Math.abs(amt) / maxAmt * 100).toFixed(1)}%`;
         fl.style.background = cp[i % cp.length];
-        tr.appendChild(fl); row.append(head, tr); bars.appendChild(row);
+        tr.appendChild(fl);
+        row.append(head, tr);
+        if (hasSubs) {
+          const subBox = document.createElement('div'); subBox.className = 'sub-bars';
+          const subMax = Math.max(...subs.map(x => Math.abs(x[1])), 1);
+          subs.forEach(([sName, sAmt]) => {
+            const sRow = document.createElement('div'); sRow.className = 'sub-bar-row';
+            const sHead = document.createElement('div'); sHead.className = 'bar-head';
+            const sl = document.createElement('span'); sl.textContent = sName;
+            const sr = document.createElement('span');
+            sr.textContent = `${fmtMoney(sAmt)} (${amt > 0 ? (sAmt / amt * 100).toFixed(0) : '0'}%)`;
+            sHead.append(sl, sr);
+            const sTr = document.createElement('div'); sTr.className = 'track';
+            const sFl = document.createElement('div'); sFl.className = 'fill';
+            sFl.style.width = `${Math.max(2, Math.abs(sAmt) / subMax * 100).toFixed(1)}%`;
+            sFl.style.background = cp[i % cp.length];
+            sFl.style.opacity = '0.65';
+            sTr.appendChild(sFl); sRow.append(sHead, sTr); subBox.appendChild(sRow);
+          });
+          row.appendChild(subBox);
+          row.addEventListener('click', () => {
+            const open = subBox.classList.toggle('open');
+            arrow.textContent = open ? '▾' : '▸';
+          });
+        }
+        bars.appendChild(row);
+      });
+
+      // P1 & P2: 投资理财净投入分层 + 大额资产购置明细（有值自动展示，无值自动隐藏）
+      const invEntries = Object.entries(d.invByCat2 || {}).filter(([, v]) => Math.abs(v) > 0.01).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+      const assetEntries = d.assetByCat2 || [];
+      const extraBox = document.getElementById('drill-extra');
+      const invBox = document.getElementById('inv-tier-box');
+      const assetBox = document.getElementById('asset-box');
+      extraBox.classList.toggle('hidden', invEntries.length === 0 && assetEntries.length === 0);
+      invBox.classList.toggle('hidden', invEntries.length === 0);
+      assetBox.classList.toggle('hidden', assetEntries.length === 0);
+
+      const invBars = document.getElementById('inv-tier-bars'); invBars.replaceChildren();
+      const invMax = Math.max(...invEntries.map(([, v]) => Math.abs(v)), 1);
+      invEntries.forEach(([k, v]) => {
+        const row = document.createElement('div'); row.className = 'bar-row';
+        const head = document.createElement('div'); head.className = 'bar-head';
+        const l = document.createElement('span'); l.textContent = k;
+        const r = document.createElement('span');
+        r.style.color = v >= 0 ? 'var(--c1)' : 'var(--warning)';
+        r.textContent = `${v >= 0 ? '+' : '-'}${fmtMoney(Math.abs(v))} (${v >= 0 ? '净投入' : '净赎回'})`;
+        head.append(l, r);
+        const tr = document.createElement('div'); tr.className = 'track';
+        const fl = document.createElement('div'); fl.className = 'fill';
+        fl.style.width = `${Math.max(3, Math.abs(v) / invMax * 100).toFixed(1)}%`;
+        fl.style.background = v >= 0 ? 'var(--c1)' : 'var(--warning)';
+        tr.appendChild(fl); row.append(head, tr); invBars.appendChild(row);
+      });
+
+      const assetBars = document.getElementById('asset-bars'); assetBars.replaceChildren();
+      const assetMax = Math.max(...assetEntries.map(([, v]) => Math.abs(v)), 1);
+      assetEntries.forEach(([k, v]) => {
+        const row = document.createElement('div'); row.className = 'bar-row';
+        const head = document.createElement('div'); head.className = 'bar-head';
+        const l = document.createElement('span'); l.textContent = k;
+        const r = document.createElement('span'); r.style.color = 'var(--c6)'; r.textContent = fmtMoney(v);
+        head.append(l, r);
+        const tr = document.createElement('div'); tr.className = 'track';
+        const fl = document.createElement('div'); fl.className = 'fill';
+        fl.style.width = `${Math.max(3, Math.abs(v) / assetMax * 100).toFixed(1)}%`;
+        fl.style.background = 'var(--c6)';
+        tr.appendChild(fl); row.append(head, tr); assetBars.appendChild(row);
       });
 
       const tbl = document.getElementById('monthly-table'); tbl.replaceChildren();
@@ -747,20 +887,27 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       const latest = DATA[DATA.length - 1];
       const latestInc = latest.income + latest.otherIncome;
       const latestTax = latest.tax || 0;
+      const latestOneOff = latest.oneOffCons || 0;
+      const latestRecurCons = Math.max(0, latest.cons - latestOneOff);
       const consRatio = latestInc > 0 ? latest.cons / latestInc : 0;
+      const recurConsRatio = latestInc > 0 ? latestRecurCons / latestInc : 0;
       const debtRatio = latestInc > 0 ? latest.debt / latestInc : 0;
       const savRate = latestInc > 0 ? (latestInc - latest.debt - latest.cons - latest.sunk - latestTax) / latestInc : 0;
       const famRatio = totInc > 0 ? Math.max(0, -totFam) / totInc : 0;
 
-      const sCons = Math.round(Math.max(40, Math.min(98, 100 - consRatio * 80)));
+      // P1: 消费自律度采用剔除一次性大件后的日常消费占比评分，避免计划内换新/礼金误拉低日常自律度
+      const sCons = Math.round(Math.max(40, Math.min(98, 100 - recurConsRatio * 80)));
       const sSav = Math.round(Math.max(30, Math.min(98, 40 + savRate * 100)));
       const sDebt = Math.round(Math.max(35, Math.min(98, 100 - debtRatio * 100)));
       const sFam = Math.round(Math.max(25, Math.min(98, 100 - famRatio * 90)));
       const grade = s => s >= 90 ? 'A' : (s >= 80 ? 'A-' : (s >= 70 ? 'B+' : (s >= 55 ? 'B-' : '预警')));
       const col = s => s >= 80 ? 'var(--success)' : (s >= 60 ? 'var(--warning)' : 'var(--error)');
 
+      const consDesc = latestOneOff > 0
+        ? `日常消费占比 ${(recurConsRatio*100).toFixed(1)}%（剔除一次性大件 ${fmtW(latestOneOff)}），全口径占比 ${(consRatio*100).toFixed(1)}%`
+        : `最新周期消费占比 ${(consRatio*100).toFixed(1)}%，历史平均 ${(totCons/totInc*100).toFixed(1)}%`;
       const items = [
-        { name: '消费自律度（最新周期消费/收入）', score: sCons, d: `最新周期消费占比 ${(consRatio*100).toFixed(1)}%，历史平均 ${(totCons/totInc*100).toFixed(1)}%` },
+        { name: '消费自律度（日常消费/总创收）', score: sCons, d: consDesc },
         { name: '自身储蓄能力（扣固定沉没后）', score: sSav, d: `最新周期扣沉没后储蓄率 ${(savRate*100).toFixed(1)}%` },
         { name: '偿债负担健康度（还贷/收入）', score: sDebt, d: `最新周期刚性还贷占比 ${(debtRatio*100).toFixed(1)}%` },
         { name: '亲友互转敞口控制（累计净敞口/总创收）', score: sFam, d: `累计亲友互转净敞口占总创收 ${(famRatio*100).toFixed(1)}%` }
@@ -788,12 +935,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       const actionCandidates = [
         {
           score: sCons,
-          title: consRatio >= 0.45 ? '压降核心消费占比' : (consRatio >= 0.30 ? '稳住消费节奏与弹性支出' : '保持自律消费结构'),
-          desc: consRatio >= 0.45
-            ? `最新周期消费占收入 ${(consRatio*100).toFixed(1)}%（偏高），第一大支出为「${topCat[0]}」（${fmtW(topCat[1])}），建议为该类目设立月度预算上限并复查大额弹性支出。`
-            : (consRatio >= 0.30
-              ? `最新周期消费占收入 ${(consRatio*100).toFixed(1)}%（处于合理区间），第一大类目为「${topCat[0]}」（${fmtW(topCat[1])}），重点防冲动网购与重复订阅即可。`
-              : `最新周期消费仅占收入 ${(consRatio*100).toFixed(1)}%（自律度优秀），第一大类目为「${topCat[0]}」（${fmtW(topCat[1])}），维持当前节奏即可。`)
+          title: recurConsRatio >= 0.45 ? '压降核心消费占比' : (recurConsRatio >= 0.30 ? '稳住消费节奏与弹性支出' : '保持自律消费结构'),
+          desc: recurConsRatio >= 0.45
+            ? `最新周期日常消费占总创收 ${(recurConsRatio*100).toFixed(1)}%（偏高），第一大支出为「${topCat[0]}」（${fmtW(topCat[1])}），建议为该类目设立月度预算上限并复查大额弹性支出。`
+            : (recurConsRatio >= 0.30
+              ? `最新周期日常消费占总创收 ${(recurConsRatio*100).toFixed(1)}%（处于合理区间），第一大类目为「${topCat[0]}」（${fmtW(topCat[1])}），重点防冲动网购与重复订阅即可。`
+              : `最新周期日常消费仅占总创收 ${(recurConsRatio*100).toFixed(1)}%（自律度优秀），第一大类目为「${topCat[0]}」（${fmtW(topCat[1])}），维持当前节奏即可。`)
         },
         {
           score: sSav,
