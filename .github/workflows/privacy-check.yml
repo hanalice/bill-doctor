@@ -18,10 +18,11 @@ jobs:
       - name: Run privacy check on all tracked files
         run: bash scripts/check_privacy.sh --all
 
-      - name: Validate rules.base.json and rules.example.json syntax
+      - name: Validate rules and fixture JSON syntax
         run: |
           python3 -m json.tool config/rules.base.json > /dev/null
           python3 -m json.tool config/rules.example.json > /dev/null
+          python3 -m json.tool tests/fixtures/classification_cases.json > /dev/null
 
       - name: Check Python scripts syntax
         run: python3 -m py_compile scripts/*.py scripts/finance_pipeline/*.py

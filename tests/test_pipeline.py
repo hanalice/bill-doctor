@@ -216,7 +216,7 @@ class TestBillDoctorPipeline(unittest.TestCase):
         self.assertEqual([r["amount"] for r in merged], [Decimal("300.00"), Decimal("250.00"), Decimal("100.00")])
 
     def test_end_to_end_demo_cli_and_dashboard(self) -> None:
-        """端到端验证 Demo 样例通过 CLI 生成 13 列 CSV 与离线 HTML 看板。"""
+        """端到端验证 Demo 样例通过 CLI 生成 15 列 CSV 与离线 HTML 看板。"""
         with tempfile.TemporaryDirectory() as tmpdir:
             out_csv = Path(tmpdir) / "合并财务明细账_2025.csv"
             out_html = Path(tmpdir) / "finance_dashboard.html"
