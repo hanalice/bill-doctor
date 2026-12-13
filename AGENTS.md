@@ -25,6 +25,11 @@
 * `docs/CLI.md`：命令行脚本完整参数与典型场景参考手册。
 * `docs/CONTRIBUTING.md`：开源贡献指南与隐私安全规范。
 
+## 迭代与发版原则（0.x 阶段）
+
+* **零兼容包袱，直接按目标实现**：当前处于 `0.x` 早期迭代且尚无外部真实用户阶段，代码与配置设计**直接按目标状态实现，不为历史版本写多余的向后兼容或降级代码**，允许引入 Breaking Changes。
+* **显式变更告知**：每次引入不兼容变更时，**必须在 `CHANGELOG.md`（及 GitHub Release Notes）中单列 `### Breaking Changes` 显式说明**。
+
 ## 隐私红线
 
 * 本开源仓库严禁提交任何真实个人账单（`.pdf`/`.xlsx`/`.csv`）、真实 `config/rules.json`、个人诊断报告或生成的 `finance_dashboard.html`。
