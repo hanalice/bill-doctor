@@ -2,7 +2,26 @@
 
 Bill Doctor 提供三个可脱离 AI 独立运行的本地 Python 脚本，全部支持 `-h` / `--help` 查看实时中文帮助。
 
-> 所有脚本默认在当前工作目录查找 `config/rules.json` 与 `合并财务明细账_YYYY.csv`，因此也原生兼容「独立数据目录 + 软链接」用法。
+> 所有脚本默认在当前工作目录查找 `config/rules.json` 与 `合并财务明细账_YYYY.csv`，因此也原生兼容「独立数据目录 + 软链接」用法（见下方第 5 节）。
+
+## 0. 10 秒零隐私体验 Demo
+
+无需准备真实账单，直接用仓库内置的 100% 虚构脱敏样例跑通全流程与离线看板：
+
+```bash
+mkdir -p examples/output
+python3 scripts/run_analysis.py --bill-dir examples/demo-2025 --config examples/demo-2025/rules.demo.json --start-date 2025-01-01 --end-date 2025-06-30 --out-csv examples/output/合并财务明细账_2025.csv
+python3 scripts/build_dashboard.py --root examples/output --out examples/output/finance_dashboard.html
+```
+
+完成后用浏览器打开 `examples/output/finance_dashboard.html` 即可交互体验。
+
+### 原始账单目录与文件命名约定
+将原始账单放入以 `账单流水` 开头的目录（如 `账单流水-2026/`，默认受 `.gitignore` 保护）：
+- **借记卡流水 PDF**：招商银行 / 建设银行多借记卡 PDF（自动识别银行并分卡勾稽）
+- **信用卡月度账单 PDF**：招商银行月度账单，文件名形如 `2026年01月信用卡账单.pdf`（可选）
+- **支付宝交易明细 CSV**：文件名含 `支付宝`
+- **微信支付账单 XLSX**：文件名含 `微信`
 
 ---
 
@@ -128,3 +147,18 @@ python3 scripts/build_dashboard.py --root ~/finance --out ~/finance/finance_dash
 * `"extends": "base"` 会自动定位 `bill-doctor/config/rules.base.json`（也支持填写相对路径或绝对路径）。
 * **个人隐私段完全覆写**：`owner`、`primary_income`、`sunk_cost_people`、`family_transfer_people`、`other_income_counterparties`、`gift_allowance_keywords`、`suspect_merchant_keywords`、`manual_overrides` 完全以个人 `rules.json` 为准，绝不会混入基座示例数据。
 * **通用词库与消费大类自动并集**：`cmb_known_summaries`、`investment_keywords`、`debt_repay_keywords` 及 `consumption_rules` 中同名的 `cat1` 大类会自动做保序去重并集，个人只需追加独有商户词即可随基座自动升级。
+
+---
+
+## 5. 代码与个人数据物理分离（独立目录软链接用法）
+
+如果希望把个人账本和诊断报告存在独立私有目录（如 `~/finance`），方便长期 `git pull` 升级或在贡献代码时彻底避免误提交隐私：
+
+```bash
+mkdir -p ~/finance/.agents
+cd ~/finance
+ln -s ~/bill-doctor/scripts ./scripts
+ln -s ~/bill-doctor/.agents/skills ./.agents/skills
+```
+
+此后在 `~/finance` 中运行的所有命令会自动读取 `~/finance/config/rules.json` 与个人数据，个人隐私永不进入开源仓库。
