@@ -9,6 +9,26 @@ description: >-
 
 本 Skill 专职**单年度内部的数据入账、去重清洗与逐月/分季度复盘**；跨年度横向对比与长期健康度评估请调用独立 Skill `personal-finance-yoy-review`。
 
+## 零、首次使用 / 零命令行冷启动（面向普通用户与 WorkBuddy / 豆包工作）
+
+开始分析前，先静默检查运行环境与个人配置；只要缺任何一项，由 AI 主动替用户完成，**不要要求普通用户手敲 `venv`/`pip` 或手写 JSON**：
+
+1. **Python 与依赖自检（兼容 macOS / Linux / Windows）**：
+   - 优先检测工作区 `.venv/bin/python`（macOS/Linux）或 `.venv\Scripts\python.exe`（Windows），其次检测系统 `python3` / `python`。
+   - 检查是否已安装唯一依赖 `pypdf`（`python -c "import pypdf"`）。若缺失，自动创建 `.venv` 并安装依赖（优先使用国内镜像 `pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple`，失败则回退默认源）。
+   - 若本机完全未安装 Python：先征得用户同意，尝试通过系统包管理器一键安装（Windows 优先 `winget install -e --id Python.Python.3.12`；macOS 优先 `brew install python` 或 `xcode-select --install`）；若无法自动安装，再给出官网一步安装指引（Windows 提醒勾选 `Add python.exe to PATH`）并暂停等待用户装好后继续。
+2. **对话式生成 `config/rules.json`（消灭手写 JSON）**：
+   - 若工作区尚无 `config/rules.json`，**一次向用户提出不超过 4 个大白话问题**：
+     1. 你的姓名，以及需要导入的储蓄卡银行与卡号后 4 位（支持招行/建行多卡，如 `招行 1234`）；
+     2. 主业发薪公司简称或工资入账关键词（如 `某某科技`）；
+     3. （可选）有没有长期固定转出/赡养对象姓名（如父母，计入沉没成本）或常有代付/周转的亲友姓名（计入亲友互转）？
+   - 收到回复后，基于 `config/rules.example.json` 模板自动写入合法的 `config/rules.json`（保留 `"extends": "base"`，清空所有示例占位数据，切勿残留 `"张三"`、`"示例科技"`、`"示例过账对方"` 等样例词）。
+3. **账单文件自动归位**：
+   - 若用户直接把原始 PDF / CSV / XLSX 放进了工作区根目录或自定义文件夹，先核对文件归属年份，再协助移动或复制到 `账单流水-<YYYY>/`（或 `账单流水-<YYYY>Q<N>/`），确保受 `.gitignore` 的 `账单流水*/` 规则保护。
+   - **Windows 路径兼容**：Windows 下 `/tmp/...` 不可用，执行 CLI 时 `--out-summary` 请使用系统临时目录（如 `%TEMP%\finance_summary_<YYYY>.json`），避免在工作区遗留未忽略的临时 JSON。
+4. **首跑收尾必刷新看板**：
+   - 单年分析与四项门禁全部通过后，顺手运行 `python scripts/build_dashboard.py` 刷新 `finance_dashboard.html`，并明确告诉用户「直接双击打开 `finance_dashboard.html` 即可查看交互式图表」。
+
 ## 一、文件粒度与命名铁律（一年一套，不碎片化）
 
 1. **每年固定一套产物**：

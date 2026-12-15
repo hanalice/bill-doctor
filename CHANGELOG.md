@@ -2,6 +2,12 @@
 
 本项目版本记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与语义化版本规范。
 
+## [0.3.0] - 2026-12-15
+
+### Added
+- **国产桌面 AI 助手（WorkBuddy / 豆包工作）零命令行支持**：打开项目即可自动加载规则与双 Skill，首次使用由 AI 自动完成依赖安装、中文问答生成 `config/rules.json` 与账单目录归位，大幅降低非程序员上手门槛。
+- **隐私边界与 Python / AI 分工说明**：在 FAQ 与 `SECURITY.md` 中完整拆清「纯本地命令行 / 本地模型 / 云端模型」三模式的数据流向，以及确定性 Python 引擎与可选 AI 协作层的职责边界。
+
 ## [0.2.0] - 2026-12-13
 
 ### Breaking Changes
