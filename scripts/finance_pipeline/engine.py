@@ -42,6 +42,7 @@ _PERSONAL_OVERRIDE_KEYS = (
     'gift_allowance_keywords',
     'suspect_merchant_keywords',
     'manual_overrides',
+    'settled_recurring',
 )
 
 # 顶层通用词库列表：继承时做保序去重并集

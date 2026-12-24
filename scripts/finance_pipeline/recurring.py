@@ -20,6 +20,7 @@ _SINGLE_YEAR_ANNUAL_MIN_AMOUNT = Decimal('500')
 _PREFIX_RE = re.compile(r'^(?:支付宝|财付通|微信支付|银联|网联|快捷支付|云闪付)[-—_:：/\s]+')
 _PAREN_RE = re.compile(r'[（(][^）)]{1,24}[）)]')
 _LONG_DIGITS_RE = re.compile(r'\d{4,}')
+_LOAN_ACCT_RE = re.compile(r'(\d{6,})')
 _SPACE_RE = re.compile(r'\s+')
 
 
@@ -74,7 +75,15 @@ def normalize_counterparty(cp: str, item: str = '', scope: str = '', cat1: str =
     """归一化交易对方，返回 (分组键, 友好展示名)。"""
     if scope == '债务偿还':
         label = cat2 or '刚性还贷'
-        return (f'debt::{label}', label)
+        raw_cp = (cp or '').strip()
+        acct_match = _LOAN_ACCT_RE.search(raw_cp)
+        if acct_match:
+            acct = acct_match.group(1)
+            # 按贷款账号区分同一二级类目下的多笔并行贷款，展示名仅保留后 4 位脱敏标识
+            return (f'debt::{label}::{acct}', f'{label}({acct[-4:]})')
+        cp_clean = _SPACE_RE.sub(' ', _PREFIX_RE.sub('', raw_cp)).strip(' -_/·:：').lower()
+        key = f'debt::{label}::{cp_clean}' if cp_clean else f'debt::{label}'
+        return (key, label)
     if scope == '沉没成本(亲友转出)':
         label = f'固定赡养-{cat2}' if cat2 else '固定赡养'
         return (f'sunk::{cat2 or label}', label)
@@ -352,12 +361,46 @@ def extract_one_off_outliers(records: list[dict]) -> list[dict]:
     return outliers
 
 
+def _apply_settled_recurring(recurring_bills: list[dict], settled_recurring: list[dict] | None) -> list[dict]:
+    """根据用户配置的 settled_recurring 规则，为已结清/停扣的周期账单打上 end_month/settled 标记。"""
+    if not settled_recurring:
+        return recurring_bills
+    for bill in recurring_bills:
+        bname = str(bill.get('name', ''))
+        for rule in settled_recurring:
+            target = str(rule.get('name', '')).strip()
+            if not target:
+                continue
+            if bname == target or target in bname:
+                end_m = str(rule.get('end_month', '')).strip()
+                if end_m:
+                    bill['end_month'] = end_m
+                else:
+                    bill['settled'] = True
+                note = str(rule.get('note', '')).strip()
+                if note:
+                    bill['settled_note'] = note
+                break
+    return recurring_bills
+
+
+def _is_bill_active_for_month(bill: dict, ym: str) -> bool:
+    """判断周期账单在指定预测月份 YYYY-MM 是否仍处于活跃计入状态。"""
+    if bill.get('settled'):
+        return False
+    end_m = str(bill.get('end_month') or '').strip()
+    if end_m and ym > end_m:
+        return False
+    return True
+
+
 def build_finance_summary(
     records: list[dict],
     cmb_recon: dict | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
     generated_at: str | None = None,
+    settled_recurring: list[dict] | None = None,
 ) -> dict:
     """构建下游 lifespan-mock 优先消费的标准化机器可读摘要 finance_summary.json（schema 1.0）。"""
     norm_rows = [_normalize_row(r) for r in records]
@@ -367,6 +410,7 @@ def build_finance_summary(
     eff_end = end_date or max((r['date'] for r in norm_rows if r['date']), default='')
 
     recurring_bills, matched_indices = detect_recurring_bills(norm_rows)
+    _apply_settled_recurring(recurring_bills, settled_recurring)
     burn_baseline, _ = compute_burn_baseline(norm_rows, recurring_bills, matched_indices, month_cnt)
     one_off_outliers = extract_one_off_outliers(norm_rows)
 
@@ -414,14 +458,8 @@ def _next_ym_list(start_ym: str, count: int = 3) -> list[tuple[str, int]]:
     return out
 
 
-def _default_guard_start_month(period_end: str | None) -> str:
-    """默认从账单截止日期的下个月起算（若无截止日期则取当前系统月）。"""
-    if period_end and len(period_end) >= 7:
-        try:
-            y, m = int(period_end[:4]), int(period_end[5:7])
-            return f'{y + 1:04d}-01' if m == 12 else f'{y:04d}-{m + 1:02d}'
-        except ValueError:
-            pass
+def _default_guard_start_month() -> str:
+    """默认从当前系统月起算，避免历史账单截止日期导致预测窗口过期。"""
     today = date.today()
     return f'{today.year:04d}-{today.month:02d}'
 
@@ -434,19 +472,28 @@ def compute_90d_cashflow_guard(
     """基于 finance_summary.json 执行确定性 90 天防断流测算（向后推 3 个月）。"""
     baseline = finance_summary.get('burn_baseline') or {}
     floating_burn = _to_decimal(baseline.get('monthly_floating_rigid_burn', 0))
-    recurring_rigid_monthly = _to_decimal(baseline.get('monthly_recurring_rigid_burn', 0))
-    one_month_rigid_burn = floating_burn + recurring_rigid_monthly
     recurring_bills = finance_summary.get('recurring_bills') or []
 
-    eff_start_ym = start_month or _default_guard_start_month((finance_summary.get('period') or {}).get('end'))
+    period = finance_summary.get('period') or {}
+    eff_start_ym = start_month or _default_guard_start_month()
     horizon = _next_ym_list(eff_start_ym, count=3)
+
+    # 仅汇总预测窗口首月仍未结清的周期刚性账单，确保红灯阈值与实际未来支出一致
+    active_recurring_rigid = sum(
+        (_bill_monthly_equivalent(b) for b in recurring_bills if (not b.get('cancellable')) and _is_bill_active_for_month(b, eff_start_ym)),
+        Decimal('0'),
+    )
+    one_month_rigid_burn = floating_burn + active_recurring_rigid
 
     upcoming_bills: list[dict] = []
     monthly_projection: list[dict] = []
     running_cash = _to_decimal(current_cash) if current_cash is not None else None
 
     for ym, m_num in horizon:
-        due_this_month = [b for b in recurring_bills if m_num in (b.get('due_months') or [])]
+        due_this_month = [
+            b for b in recurring_bills
+            if _is_bill_active_for_month(b, ym) and m_num in (b.get('due_months') or [])
+        ]
         rec_out = sum((_to_decimal(b['amount']) for b in due_this_month), Decimal('0'))
         total_out = floating_burn + rec_out
 
@@ -480,7 +527,7 @@ def compute_90d_cashflow_guard(
     ]
     major_upcoming.sort(key=lambda x: (-x['amount'], x['month']))
 
-    cancellable_subs = [b for b in recurring_bills if b.get('cancellable')]
+    cancellable_subs = [b for b in recurring_bills if b.get('cancellable') and _is_bill_active_for_month(b, eff_start_ym)]
     cancellable_monthly_saving = _round2(
         sum((_bill_monthly_equivalent(b) for b in cancellable_subs), Decimal('0'))
     )
@@ -498,6 +545,9 @@ def compute_90d_cashflow_guard(
             red_alert = True
             status = 'red_alert'
 
+    period_label = ''
+    if period.get('start') and period.get('end'):
+        period_label = f"基线样本区间：{period['start']} ~ {period['end']}；"
     return {
         'status': status,
         'start_month': horizon[0][0],
@@ -520,6 +570,7 @@ def compute_90d_cashflow_guard(
         ],
         'cancellable_monthly_saving': cancellable_monthly_saving,
         'formula_note': (
+            f'{period_label}'
             '逐月余额 = 上月余额 − 日常浮动刚需月均值(monthly_floating_rigid_burn) − 当月到期周期账单(due_months)；'
             '红灯阈值 = 最低余额 < 1 个月刚性支出。边界：不含未录入现金/理财账户、未来收入入账及突发大额支出。'
         ),

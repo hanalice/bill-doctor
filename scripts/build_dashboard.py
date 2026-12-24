@@ -1115,7 +1115,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       const base = summary.burn_baseline || {};
       const floating = Number(base.monthly_floating_rigid_burn || 0);
       const recurringRigid = Number(base.monthly_recurring_rigid_burn || 0);
-      const oneMonthRigid = floating + recurringRigid;
+      const oneMonthRigid = Number(g.one_month_rigid_burn ?? (floating + recurringRigid));
       const bills = summary.recurring_bills || [];
 
       winEl.textContent = `预测窗口：${g.start_month} ~ ${g.end_month}`;
@@ -1196,26 +1196,20 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
 
 def _load_or_build_finance_summary(root_dir, csv_list, rules, summary_path=None):
-    """优先读取已有 finance_summary.json；缺失时基于最新年度明细账即时计算。"""
-    candidate = summary_path or os.path.join(root_dir, 'finance_summary.json')
-    if os.path.isfile(candidate):
-        try:
-            with open(candidate, 'r', encoding='utf-8') as f:
-                loaded = json.load(f)
-            if isinstance(loaded, dict) and 'burn_baseline' in loaded and 'recurring_bills' in loaded:
-                return loaded
-        except (OSError, json.JSONDecodeError):
-            pass
-
+    """优先读取已有且未过期的 finance_summary.json；缺失或过期时基于最新年度明细账即时计算。"""
     _, latest_csv = csv_list[-1]
     threshold = get_one_off_threshold(rules)
     rows = []
+    latest_csv_end = ''
     with open(latest_csv, 'r', encoding='utf-8-sig') as f:
         reader = csv.DictReader(f)
         fieldnames = reader.fieldnames or []
         has_tier_col = '刚性层级' in fieldnames
         has_one_off_col = '一次性大件' in fieldnames
         for r in reader:
+            row_date = r['记账日期'].strip()
+            if row_date > latest_csv_end:
+                latest_csv_end = row_date
             scope = r['归属口径'].strip()
             cat1 = r['一级分类'].strip()
             cat2 = r['二级分类'].strip()
@@ -1230,7 +1224,7 @@ def _load_or_build_finance_summary(root_dir, csv_list, rules, summary_path=None)
                 if not one_off:
                     one_off = compute_one_off(scope, direction, amount, cat1, cat2, looked_rec, threshold)
             rows.append({
-                'date': r['记账日期'].strip(),
+                'date': row_date,
                 'month': r['月份'].strip(),
                 'source': r['账单来源'].strip(),
                 'scope': scope,
@@ -1244,7 +1238,31 @@ def _load_or_build_finance_summary(root_dir, csv_list, rules, summary_path=None)
                 'tier': tier,
                 'one_off': one_off or '否',
             })
-    return build_finance_summary(rows)
+
+    candidate = summary_path or os.path.join(root_dir, 'finance_summary.json')
+    if os.path.isfile(candidate):
+        try:
+            with open(candidate, 'r', encoding='utf-8') as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict) and 'burn_baseline' in loaded and 'recurring_bills' in loaded:
+                loaded_end = str((loaded.get('period') or {}).get('end') or '').strip()
+                is_stale = bool(latest_csv_end and (not loaded_end or loaded_end < latest_csv_end))
+                if not is_stale:
+                    return loaded
+                if summary_path:
+                    print(
+                        f"⚠ 显式指定的 {candidate}（截止 {loaded_end or '未知'}）早于最新年度 CSV（截止 {latest_csv_end}），"
+                        "仍按指定文件加载"
+                    )
+                    return loaded
+                print(
+                    f"⚠ 检测到 {candidate} 已过期（截止 {loaded_end or '未知'} < 最新 CSV 截止 {latest_csv_end}），"
+                    "已自动回退基于最新年度 CSV 即时重算（不含银行期末勾稽余额；重跑最新年份 run_analysis.py 可补齐）"
+                )
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    return build_finance_summary(rows, settled_recurring=rules.get('settled_recurring'))
 
 
 def main():

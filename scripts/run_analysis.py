@@ -326,15 +326,39 @@ def main():
         os.path.dirname(os.path.abspath(args.out_csv)), 'finance_summary.json'
     )
     finance_summary = build_finance_summary(
-        final_unified, cmb_recon=cmb_recon, start_date=effective_start, end_date=effective_end
+        final_unified,
+        cmb_recon=cmb_recon,
+        start_date=effective_start,
+        end_date=effective_end,
+        settled_recurring=rules.get('settled_recurring'),
     )
-    with open(out_finance_summary, 'w', encoding='utf-8') as f:
-        json.dump(finance_summary, f, ensure_ascii=False, indent=2)
+    should_write_summary = True
+    # 默认输出路径下执行 period.end 单调保护，防止补跑历史年份时静默覆盖最新年度摘要
+    if (not args.out_finance_summary) and os.path.isfile(out_finance_summary) and effective_end:
+        try:
+            with open(out_finance_summary, 'r', encoding='utf-8') as f:
+                existing_fs = json.load(f)
+            existing_end = str((existing_fs.get('period') or {}).get('end') or '').strip()
+            if existing_end and existing_end > effective_end:
+                should_write_summary = False
+                print(
+                    f"⚠ 保留现有 {out_finance_summary}（区间截止 {existing_end} 新于本次 {effective_end}）；"
+                    "如需强制写入请显式指定 --out-finance-summary"
+                )
+        except (OSError, json.JSONDecodeError, AttributeError):
+            pass
+
+    if should_write_summary:
+        with open(out_finance_summary, 'w', encoding='utf-8') as f:
+            json.dump(finance_summary, f, ensure_ascii=False, indent=2)
 
     guard = compute_90d_cashflow_guard(finance_summary, current_cash=args.current_cash)
 
     _print_console_report(summary, merge_info=merge_info)
-    _print_cashflow_guard(finance_summary, guard, out_finance_summary)
+    _print_cashflow_guard(
+        finance_summary, guard,
+        out_finance_summary if should_write_summary else f"{out_finance_summary}（未覆盖，保留更新区间）"
+    )
 
 
 if __name__ == '__main__':

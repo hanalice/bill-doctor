@@ -591,8 +591,14 @@ class TestBillDoctorPipeline(unittest.TestCase):
             "one_off_outliers": [],
         }
 
+        # 0. 不传 start_month 时默认取当前系统月（不沿用旧账单 period.end）
+        from datetime import date
+        g_default = compute_90d_cashflow_guard(summary, current_cash=None)
+        self.assertEqual(g_default["start_month"], date.today().strftime("%Y-%m"))
+        self.assertIn("2026-01-01 ~ 2026-03-31", g_default["formula_note"])
+
         # 1. 未传 current_cash：不报错，返回 missing_cash，但仍列出到期大额账单与可暂停订阅
-        g_missing = compute_90d_cashflow_guard(summary, current_cash=None)
+        g_missing = compute_90d_cashflow_guard(summary, current_cash=None, start_month="2026-04")
         self.assertEqual(g_missing["status"], "missing_cash")
         self.assertIsNone(g_missing["min_balance"])
         self.assertEqual(g_missing["start_month"], "2026-04")
@@ -601,14 +607,14 @@ class TestBillDoctorPipeline(unittest.TestCase):
         self.assertTrue(any(b["name"] == "商业医疗险" and b["month"] == "2026-04" for b in g_missing["upcoming_major_bills"]))
 
         # 2. 传入现金 20000：4月出9700(余10300)，5月出6100(余4200)，6月出6100(余-1900) -> 红灯
-        g_low = compute_90d_cashflow_guard(summary, current_cash=20000.0)
+        g_low = compute_90d_cashflow_guard(summary, current_cash=20000.0, start_month="2026-04")
         self.assertEqual(g_low["status"], "red_alert")
         self.assertTrue(g_low["red_alert"])
         self.assertEqual(g_low["min_balance_month"], "2026-06")
         self.assertEqual(g_low["min_balance"], -1900.0)
 
         # 3. 传入充足现金 50000：安全绿灯
-        g_ok = compute_90d_cashflow_guard(summary, current_cash=50000.0)
+        g_ok = compute_90d_cashflow_guard(summary, current_cash=50000.0, start_month="2026-04")
         self.assertEqual(g_ok["status"], "ok")
         self.assertFalse(g_ok["red_alert"])
         self.assertEqual(g_ok["min_balance"], 28100.0)
@@ -695,6 +701,132 @@ class TestBillDoctorPipeline(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("账单目录不存在", r.stderr)
             self.assertEqual(out_csv.read_text(encoding="utf-8"), "keep-me\n")
+
+    def test_finance_summary_monotonic_and_stale_guard(self) -> None:
+        """验证 run_analysis 不被历史年份静默倒退覆盖，且 build_dashboard 自动识别过期摘要并回退重算。"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            out_csv = tmp / "合并财务明细账_2025.csv"
+            fs_path = tmp / "finance_summary.json"
+            newer_summary = {
+                "schema_version": "1.0",
+                "generated_at": "2026-12-01",
+                "period": {"start": "2026-01-01", "end": "2026-11-30", "months": 11},
+                "ending_balance": {"known_bank_balance": 9999.0, "source": "test", "note": ""},
+                "burn_baseline": {
+                    "monthly_floating_rigid_burn": 1000.0,
+                    "monthly_recurring_rigid_burn": 2000.0,
+                    "monthly_cancellable_subscriptions": 0.0,
+                },
+                "recurring_bills": [],
+                "one_off_outliers": [],
+            }
+            fs_path.write_text(json.dumps(newer_summary, ensure_ascii=False), encoding="utf-8")
+
+            # 1. 默认输出路径下补跑 2025 年，不应覆盖已有 2026-11-30 的 finance_summary.json
+            r1 = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "run_analysis.py"),
+                    "--bill-dir", str(self.demo_dir),
+                    "--config", str(self.demo_rules),
+                    "--start-date", "2025-01-01",
+                    "--end-date", "2025-12-31",
+                    "--out-csv", str(out_csv),
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(r1.returncode, 0, msg=r1.stderr)
+            self.assertIn("保留现有", r1.stdout)
+            kept = json.loads(fs_path.read_text(encoding="utf-8"))
+            self.assertEqual(kept["period"]["end"], "2026-11-30")
+
+            # 2. 放入过期的 2024 年 finance_summary.json，build_dashboard 应自动回退至最新 2025 CSV 重算
+            stale_summary = dict(newer_summary)
+            stale_summary["period"] = {"start": "2024-01-01", "end": "2024-12-31", "months": 12}
+            fs_path.write_text(json.dumps(stale_summary, ensure_ascii=False), encoding="utf-8")
+            out_html = tmp / "finance_dashboard.html"
+            r2 = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "build_dashboard.py"),
+                    "--root", str(tmp),
+                    "--out", str(out_html),
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(r2.returncode, 0, msg=r2.stderr)
+            self.assertIn("已过期", r2.stdout)
+            html = out_html.read_text(encoding="utf-8")
+            self.assertNotIn('"end": "2024-12-31"', html)
+            self.assertIn("2025-", html)
+
+    def test_multiple_loans_same_cat2_grouped_separately(self) -> None:
+        """验证同一二级类目（消费贷与分期）下多笔不同贷款账号会被拆分为独立的周期账单。"""
+        records = []
+        loans = [
+            ("6121000000000001", Decimal("8500.00"), range(1, 12)),
+            ("6121000000000002", Decimal("2600.00"), range(5, 12)),
+            ("6121000000000003", Decimal("1740.00"), range(5, 12)),
+        ]
+        for acct, amt, months in loans:
+            for m in months:
+                records.append({
+                    "date": f"2026-{m:02d}-15", "month": f"2026-{m:02d}",
+                    "source": "招商银行", "scope": "债务偿还",
+                    "cat1": "刚性债务偿还", "cat2": "消费贷与分期",
+                    "direction": "支出", "amount": amt, "net": -amt,
+                    "counterparty": f"招商银行股份有限公司 {acct}", "item": "个贷交易",
+                    "tier": "", "one_off": "否",
+                })
+
+        bills, matched = detect_recurring_bills(records)
+        by_name = {b["name"]: b for b in bills}
+        self.assertEqual(len(bills), 3)
+        self.assertEqual(by_name["消费贷与分期(0001)"]["amount"], 8500.0)
+        self.assertEqual(by_name["消费贷与分期(0001)"]["evidence_count"], 11)
+        self.assertEqual(by_name["消费贷与分期(0002)"]["amount"], 2600.0)
+        self.assertEqual(by_name["消费贷与分期(0002)"]["evidence_count"], 7)
+        self.assertEqual(by_name["消费贷与分期(0003)"]["amount"], 1740.0)
+        self.assertEqual(by_name["消费贷与分期(0003)"]["evidence_count"], 7)
+        self.assertEqual(len(matched), len(records))
+
+    def test_settled_recurring_excluded_from_90d_guard(self) -> None:
+        """验证 settled_recurring 配置保留历史流水且不污染浮动刚需，同时从未来 90 天预测中剔除已结清贷款。"""
+        records = []
+        for m in range(1, 12):
+            records.append({
+                "date": f"2026-{m:02d}-11", "month": f"2026-{m:02d}",
+                "source": "招商银行", "scope": "债务偿还",
+                "cat1": "刚性债务偿还", "cat2": "消费贷与分期",
+                "direction": "支出", "amount": Decimal("8500.00"), "net": Decimal("-8500.00"),
+                "counterparty": "招商银行股份有限公司 6121000000000001", "item": "个贷交易",
+                "tier": "", "one_off": "否",
+            })
+        for m in range(5, 12):
+            records.append({
+                "date": f"2026-{m:02d}-11", "month": f"2026-{m:02d}",
+                "source": "招商银行", "scope": "债务偿还",
+                "cat1": "刚性债务偿还", "cat2": "消费贷与分期",
+                "direction": "支出", "amount": Decimal("2600.00"), "net": Decimal("-2600.00"),
+                "counterparty": "招商银行股份有限公司 6121000000000002", "item": "个贷交易",
+                "tier": "", "one_off": "否",
+            })
+
+        summary = build_finance_summary(
+            records,
+            settled_recurring=[{"name": "消费贷与分期(0001)", "end_month": "2026-11", "note": "2026-11 已结清"}],
+        )
+        # 已结清贷款不回流到日常浮动刚需池
+        self.assertEqual(summary["burn_baseline"]["monthly_floating_rigid_burn"], 0.0)
+        by_name = {b["name"]: b for b in summary["recurring_bills"]}
+        self.assertEqual(by_name["消费贷与分期(0001)"]["end_month"], "2026-11")
+        self.assertEqual(by_name["消费贷与分期(0001)"]["settled_note"], "2026-11 已结清")
+
+        guard = compute_90d_cashflow_guard(summary, current_cash=30000, start_month="2026-12")
+        upcoming_names = {b["name"] for b in guard["upcoming_major_bills"]}
+        self.assertNotIn("消费贷与分期(0001)", upcoming_names)
+        self.assertIn("消费贷与分期(0002)", upcoming_names)
+        self.assertEqual(guard["one_month_rigid_burn"], 2600.0)
+        self.assertEqual(guard["monthly_projection"][0]["recurring_due_total"], 2600.0)
 
 
 if __name__ == "__main__":
