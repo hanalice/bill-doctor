@@ -11,7 +11,7 @@ cd "$REPO_ROOT"
 MODE="${1:-staged}"
 
 # 1. 禁止提交敏感文件类型或个人产物（本地与 CI 共用同一套规则）
-FORBIDDEN_PATTERN='(\.pdf$|\.xlsx$|\.xls$|^config/rules\.json$|^合并财务明细账_|^个人财务状况诊断报告_|^年度财务健康度|^finance_dashboard\.html$|^账单流水)'
+FORBIDDEN_PATTERN='(\.pdf$|\.xlsx$|\.xls$|^config/rules\.json$|^合并财务明细账_|^个人财务状况诊断报告_|^年度财务健康度|^finance_dashboard\.html$|^finance_summary\.json$|^账单流水)'
 
 if [ "$MODE" = "--all" ]; then
   FILES=$(git ls-files)

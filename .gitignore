@@ -10,6 +10,7 @@ config/rules.json
 个人财务状况诊断报告_*.md
 年度财务健康度与跨年对比报告.md
 finance_dashboard.html
+finance_summary.json
 .privacy_blocklist
 
 # Python 虚拟环境与系统临时文件

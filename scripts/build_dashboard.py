@@ -33,6 +33,10 @@ from finance_pipeline.engine import (
     load_rules,
     lookup_rule_meta,
 )
+from finance_pipeline.recurring import (
+    build_finance_summary,
+    compute_90d_cashflow_guard,
+)
 
 
 def _load_fallback_rules(root_dir):
@@ -429,10 +433,27 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <div id="health-actions" class="grid-2" style="font-size:13px;"></div>
       </div>
     </section>
+
+    <!-- 未来 90 天防断流提示卡（始终位于看板底部） -->
+    <section id="panel-guard-90d" class="card">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+        <div>
+          <strong style="font-size:15px;">未来 90 天防断流提示</strong>
+          <span id="guard-window" class="sub" style="margin-left:8px;"></span>
+        </div>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);">
+          当前可用现金（元）
+          <input id="guard-cash-input" type="number" min="0" step="500" placeholder="填入即可测算"
+            style="width:128px;padding:4px 8px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg);font-size:12px;font-variant-numeric:tabular-nums;" />
+        </label>
+      </div>
+      <div id="guard-rows" style="display:flex;flex-direction:column;gap:8px;font-size:13px;"></div>
+    </section>
   </div>
 
   <script>
     const DATA = __FINANCE_DATA_JSON__;
+    const GUARD_INIT = __GUARD_90D_JSON__;
     const SVG_NS = 'http://www.w3.org/2000/svg';
     const PALETTE = ['var(--c5)', 'var(--c2)', 'var(--c1)', 'var(--c4)', 'var(--c3)', 'var(--c6)'];
     function svgEl(tag, attrs = {}, text = '') {
@@ -1082,11 +1103,148 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     document.getElementById('sim-cons').addEventListener('input', updateSim);
     document.getElementById('sim-cash').addEventListener('input', updateSim);
 
+    function renderGuard90d(cashOverride) {
+      const box = document.getElementById('guard-rows');
+      const winEl = document.getElementById('guard-window');
+      if (!GUARD_INIT || !GUARD_INIT.summary) {
+        box.replaceChildren();
+        return;
+      }
+      const g = GUARD_INIT.guard;
+      const summary = GUARD_INIT.summary;
+      const base = summary.burn_baseline || {};
+      const floating = Number(base.monthly_floating_rigid_burn || 0);
+      const recurringRigid = Number(base.monthly_recurring_rigid_burn || 0);
+      const oneMonthRigid = floating + recurringRigid;
+      const bills = summary.recurring_bills || [];
+
+      winEl.textContent = `预测窗口：${g.start_month} ~ ${g.end_month}`;
+
+      const hasCash = cashOverride !== null && cashOverride !== undefined && cashOverride !== '' && !Number.isNaN(Number(cashOverride));
+      let minBal = null;
+      let minMonth = null;
+      let redAlert = false;
+      if (hasCash) {
+        let bal = Number(cashOverride);
+        const proj = g.monthly_projection || [];
+        proj.forEach(p => {
+          bal -= Number(p.total_outflow || 0);
+          if (minBal === null || bal < minBal) {
+            minBal = bal;
+            minMonth = p.month;
+          }
+        });
+        redAlert = minBal !== null && minBal < oneMonthRigid;
+      }
+
+      box.replaceChildren();
+      const makeRow = (label, valueText, color, subtle) => {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;align-items:baseline;padding:6px 10px;border-radius:6px;background:var(--bg);border:1px solid var(--border);';
+        const k = document.createElement('strong');
+        k.style.cssText = 'min-width:152px;font-size:12px;color:var(--muted);';
+        k.textContent = label;
+        const v = document.createElement('span');
+        v.style.cssText = subtle ? 'font-size:12px;color:var(--muted);flex:1;' : 'font-weight:600;flex:1;';
+        if (color) v.style.color = color;
+        v.textContent = valueText;
+        row.append(k, v);
+        box.appendChild(row);
+      };
+
+      // 第 1 行：最低余额谷底与红灯警告
+      if (!hasCash) {
+        makeRow('1. 90 天最低余额谷底', '填入可用现金即可开启 90 天防断流测算（或在 CLI 传入 --current-cash <金额>）', 'var(--muted)', false);
+      } else {
+        const badge = redAlert
+          ? ` 🔴 红灯警告（低于 1 个月刚性支出 ${fmtMoney(oneMonthRigid)}）`
+          : ` 🟢 安全（高于 1 个月刚性支出 ${fmtMoney(oneMonthRigid)}）`;
+        makeRow('1. 90 天最低余额谷底', `${fmtMoney(minBal)}（预计发生于 ${minMonth}）${badge}`, redAlert ? 'var(--error)' : 'var(--success)', false);
+      }
+
+      // 第 2 行：90 天内即将到期的大额周期账单清单
+      const major = g.upcoming_major_bills || [];
+      const majorText = major.length > 0
+        ? major.slice(0, 6).map(b => `${b.month} ${b.name} ${fmtMoney(b.amount)}`).join('；')
+        : '暂无识别到的 90 天内大额固定周期账单';
+      makeRow('2. 即将到期大额周期账单', majorText, major.length > 0 ? 'var(--fg)' : 'var(--muted)', false);
+
+      // 第 3 行：可暂停订阅清单与月省金额
+      const subs = g.cancellable_subscriptions || [];
+      const saveAmt = Number(g.cancellable_monthly_saving || 0);
+      const subsText = subs.length > 0
+        ? `全部停掉每月可省 ${fmtMoney(saveAmt)}（${subs.slice(0, 6).map(s => `${s.name} ${fmtMoney(s.monthly_saving)}/月`).join('、')}）`
+        : '暂无识别到的可暂停周期订阅';
+      makeRow('3. 可暂停订阅清单', subsText, subs.length > 0 ? 'var(--primary)' : 'var(--muted)', false);
+
+      // 第 4 行：口径声明
+      makeRow('4. 口径声明', `${g.formula_note}（当前基线：日常浮动刚需 ${fmtMoney(floating)}/月 + 周期刚需月化 ${fmtMoney(recurringRigid)}/月，共识别 ${bills.length} 项周期账单）`, null, true);
+    }
+
+    const guardInput = document.getElementById('guard-cash-input');
+    if (GUARD_INIT && GUARD_INIT.guard && GUARD_INIT.guard.current_cash !== null && GUARD_INIT.guard.current_cash !== undefined) {
+      guardInput.value = GUARD_INIT.guard.current_cash;
+    }
+    guardInput.addEventListener('input', () => renderGuard90d(guardInput.value));
+
     renderTrend(); renderTransfer(); renderDrilldown(); renderHealth(); updateSim();
+    renderGuard90d(guardInput.value);
   </script>
 </body>
 </html>
 """
+
+
+def _load_or_build_finance_summary(root_dir, csv_list, rules, summary_path=None):
+    """优先读取已有 finance_summary.json；缺失时基于最新年度明细账即时计算。"""
+    candidate = summary_path or os.path.join(root_dir, 'finance_summary.json')
+    if os.path.isfile(candidate):
+        try:
+            with open(candidate, 'r', encoding='utf-8') as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict) and 'burn_baseline' in loaded and 'recurring_bills' in loaded:
+                return loaded
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    _, latest_csv = csv_list[-1]
+    threshold = get_one_off_threshold(rules)
+    rows = []
+    with open(latest_csv, 'r', encoding='utf-8-sig') as f:
+        reader = csv.DictReader(f)
+        fieldnames = reader.fieldnames or []
+        has_tier_col = '刚性层级' in fieldnames
+        has_one_off_col = '一次性大件' in fieldnames
+        for r in reader:
+            scope = r['归属口径'].strip()
+            cat1 = r['一级分类'].strip()
+            cat2 = r['二级分类'].strip()
+            direction = r['收支方向'].strip()
+            amount = Decimal(r['金额(元)'].strip())
+            tier = r.get('刚性层级', '').strip() if has_tier_col else ''
+            one_off = r.get('一次性大件', '').strip() if has_one_off_col else ''
+            if scope == '真实消费' and (not tier or not one_off):
+                looked_tier, looked_rec = lookup_rule_meta(rules, cat1, cat2)
+                if not tier:
+                    tier = looked_tier
+                if not one_off:
+                    one_off = compute_one_off(scope, direction, amount, cat1, cat2, looked_rec, threshold)
+            rows.append({
+                'date': r['记账日期'].strip(),
+                'month': r['月份'].strip(),
+                'source': r['账单来源'].strip(),
+                'scope': scope,
+                'cat1': cat1,
+                'cat2': cat2,
+                'direction': direction,
+                'amount': amount,
+                'net': Decimal(r['净影响(元)'].strip()),
+                'counterparty': r['交易对方'].strip(),
+                'item': r['商品/摘要'].strip(),
+                'tier': tier,
+                'one_off': one_off or '否',
+            })
+    return build_finance_summary(rows)
 
 
 def main():
@@ -1095,6 +1253,10 @@ def main():
     parser.add_argument('--root', default=os.getcwd(),
                         help='存放 合并财务明细账_YYYY.csv 的数据目录（默认当前工作目录）')
     parser.add_argument('--out', default=None, help='输出 HTML 路径（默认 <root>/finance_dashboard.html）')
+    parser.add_argument('--summary', default=None,
+                        help='可选：指定 finance_summary.json 路径（默认自动读取 <root>/finance_summary.json 或即时计算）')
+    parser.add_argument('--current-cash', type=float, default=None,
+                        help='当前可用高流动性现金（元），可选；未传时看板提示手动填入，不报错')
     args = parser.parse_args()
 
     out_path = args.out or os.path.join(args.root, 'finance_dashboard.html')
@@ -1104,8 +1266,16 @@ def main():
 
     rules = _load_fallback_rules(args.root)
     data = [_aggregate_year(y, p, rules=rules) for y, p in csv_list]
-    payload = json.dumps(data, ensure_ascii=False)
-    html = HTML_TEMPLATE.replace('__FINANCE_DATA_JSON__', payload)
+    finance_summary = _load_or_build_finance_summary(args.root, csv_list, rules, summary_path=args.summary)
+    guard_90d = compute_90d_cashflow_guard(finance_summary, current_cash=args.current_cash)
+
+    payload = json.dumps(data, ensure_ascii=False).replace('</', '<\\/')
+    guard_payload = json.dumps({'summary': finance_summary, 'guard': guard_90d}, ensure_ascii=False).replace('</', '<\\/')
+    html = (
+        HTML_TEMPLATE
+        .replace('__FINANCE_DATA_JSON__', payload)
+        .replace('__GUARD_90D_JSON__', guard_payload)
+    )
 
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write(html)

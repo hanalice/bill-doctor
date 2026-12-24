@@ -43,6 +43,10 @@ from finance_pipeline.engine import (
     merge_four_way,
     summarize,
 )
+from finance_pipeline.recurring import (
+    build_finance_summary,
+    compute_90d_cashflow_guard,
+)
 
 
 def _default_config_path():
@@ -190,6 +194,34 @@ def _print_console_report(summary, merge_info=None):
               f"沉没={Decimal(m['sunk_cost_net_out']):10,.2f}")
 
 
+def _print_cashflow_guard(finance_summary, guard, out_finance_summary):
+    """在终端打印周期账单基线与未来 90 天防断流 4 行精炼提示。"""
+    base = finance_summary['burn_baseline']
+    print(f"\n--- 周期固定账单与未来 90 天防断流 ({guard['start_month']} ~ {guard['end_month']}) ---")
+    print(f"  机器可读摘要: {out_finance_summary} | 识别周期账单 {len(finance_summary['recurring_bills'])} 项")
+    print(f"  刚性基线(防重): 日常浮动刚需 ¥{base['monthly_floating_rigid_burn']:,.2f}/月 + "
+          f"周期刚需月化 ¥{base['monthly_recurring_rigid_burn']:,.2f}/月 | "
+          f"可暂停订阅 ¥{base['monthly_cancellable_subscriptions']:,.2f}/月")
+    if guard['status'] == 'missing_cash':
+        print("  1. 90天余额谷底: 填入可用现金（--current-cash <金额>）即可开启 90 天防断流测算")
+    else:
+        flag = " [红灯警告: 低于1个月刚性支出]" if guard['red_alert'] else " [安全]"
+        print(f"  1. 90天余额谷底: ¥{guard['min_balance']:,.2f}（{guard['min_balance_month']}）{flag}")
+    if guard['upcoming_major_bills']:
+        items_str = '；'.join(
+            f"{b['month']} {b['name']} ¥{b['amount']:,.2f}" for b in guard['upcoming_major_bills'][:6]
+        )
+        print(f"  2. 90天到期大额周期账单: {items_str}")
+    else:
+        print("  2. 90天到期大额周期账单: 暂无识别到的大额固定周期账单")
+    if guard['cancellable_subscriptions']:
+        subs_str = '、'.join(s['name'] for s in guard['cancellable_subscriptions'][:6])
+        print(f"  3. 可暂停订阅清单: 全部停掉每月可省 ¥{guard['cancellable_monthly_saving']:,.2f}（{subs_str}）")
+    else:
+        print("  3. 可暂停订阅清单: 暂无识别到的可暂停周期订阅")
+    print(f"  4. 口径声明: {guard['formula_note']}")
+
+
 def main():
     """解析命令行参数并串联多源解析、四账合并、增量合入、CSV 导出与统计汇总。"""
     parser = argparse.ArgumentParser(description='Bill Doctor（账单医生）四账合一财务分析 CLI')
@@ -203,7 +235,14 @@ def main():
     parser.add_argument('--merge-existing', action='store_true',
                         help='若目标 CSV 已存在，则保留其区间外记录并与本期新记录幂等合并（适用于季度/半年追加）')
     parser.add_argument('--out-summary', default=None, help='输出结构化汇总统计 JSON 路径（可选）')
+    parser.add_argument('--out-finance-summary', default=None,
+                        help='输出机器可读 finance_summary.json 路径（默认写至 --out-csv 同目录 finance_summary.json）')
+    parser.add_argument('--current-cash', type=float, default=None,
+                        help='当前可用高流动性现金（元），可选；传入后启用未来 90 天防断流测算')
     args = parser.parse_args()
+
+    if not os.path.isdir(args.bill_dir):
+        parser.error(f"账单目录不存在: {args.bill_dir}（请检查路径或目录名是否正确）")
 
     rules = load_rules(args.config)
 
@@ -283,7 +322,19 @@ def main():
         with open(args.out_summary, 'w', encoding='utf-8') as f:
             json.dump(summary, f, ensure_ascii=False, indent=2)
 
+    out_finance_summary = args.out_finance_summary or os.path.join(
+        os.path.dirname(os.path.abspath(args.out_csv)), 'finance_summary.json'
+    )
+    finance_summary = build_finance_summary(
+        final_unified, cmb_recon=cmb_recon, start_date=effective_start, end_date=effective_end
+    )
+    with open(out_finance_summary, 'w', encoding='utf-8') as f:
+        json.dump(finance_summary, f, ensure_ascii=False, indent=2)
+
+    guard = compute_90d_cashflow_guard(finance_summary, current_cash=args.current_cash)
+
     _print_console_report(summary, merge_info=merge_info)
+    _print_cashflow_guard(finance_summary, guard, out_finance_summary)
 
 
 if __name__ == '__main__':

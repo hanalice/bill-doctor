@@ -1090,7 +1090,7 @@ def summarize(unified, cmb_recon, unknown_summaries, cc_stats, start_date, end_d
             cons_by_tier[u.get('tier') or '未分层'] += -u['net']
             if u.get('one_off') == '是':
                 one_off_cons += -u['net']
-    total_cons = sum(v['net_expense'] for v in cons_by_cat.values())
+    total_cons = sum((v['net_expense'] for v in cons_by_cat.values()), Decimal('0'))
 
     months = sorted(set(u['month'] for u in unified))
     month_cnt = max(len(months), 1)
@@ -1105,11 +1105,11 @@ def summarize(unified, cmb_recon, unknown_summaries, cc_stats, start_date, end_d
     uncovered_cc = cc_stats.get('uncovered_credit_repayments', [])
     monthly = []
     for m in months:
-        inc = sum(u['net'] for u in unified if u['month'] == m and u['scope'] == '主业收入')
-        debt = sum(-u['net'] for u in unified if u['month'] == m and u['scope'] == '债务偿还')
-        cons = sum(-u['net'] for u in unified if u['month'] == m and u['scope'] == '真实消费')
-        sunk = sum(-u['net'] for u in unified if u['month'] == m and u['scope'] == '沉没成本(亲友转出)')
-        inv_net = sum(-u['net'] for u in unified if u['month'] == m and u['scope'] == '投资理财变动')
+        inc = sum((u['net'] for u in unified if u['month'] == m and u['scope'] == '主业收入'), Decimal('0'))
+        debt = sum((-u['net'] for u in unified if u['month'] == m and u['scope'] == '债务偿还'), Decimal('0'))
+        cons = sum((-u['net'] for u in unified if u['month'] == m and u['scope'] == '真实消费'), Decimal('0'))
+        sunk = sum((-u['net'] for u in unified if u['month'] == m and u['scope'] == '沉没成本(亲友转出)'), Decimal('0'))
+        inv_net = sum((-u['net'] for u in unified if u['month'] == m and u['scope'] == '投资理财变动'), Decimal('0'))
         monthly.append({
             'month': m,
             'primary_income': str(inc),

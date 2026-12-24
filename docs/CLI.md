@@ -41,6 +41,8 @@ python3 scripts/build_dashboard.py --root examples/output --out examples/output/
 | `--merge-existing` | 否 | 关闭 | 若目标 CSV 已存在，保留区间外旧记录并与本期新记录幂等合并（季度/半年追加专用） |
 | `--config` | 否 | `config/rules.json` | 分类与归属规则 JSON 配置文件路径 |
 | `--out-summary` | 否 | 无 | 可选：将结构化汇总统计与质量告警导出为 JSON 文件 |
+| `--out-finance-summary` | 否 | `<out-csv 同目录>/finance_summary.json` | 输出标准化机器可读摘要 `finance_summary.json`（含防重刚性基线、`recurring_bills`、`one_off_outliers`） |
+| `--current-cash` | 否 | 无 | 可选：当前可用高流动性现金（元），传入后终端输出未来 90 天防断流谷底与预警；不传不报错 |
 
 ### 典型用法
 
@@ -101,6 +103,8 @@ python3 scripts/compare_years.py \
 | :--- | :---: | :--- | :--- |
 | `--root` | 否 | 当前工作目录 | 存放 `合并财务明细账_YYYY.csv` 的数据目录 |
 | `--out` | 否 | `<root>/finance_dashboard.html` | 输出 HTML 文件路径 |
+| `--summary` | 否 | `<root>/finance_summary.json` | 可选：指定 `finance_summary.json` 路径；若缺失则自动从最新年度 CSV 即时计算 |
+| `--current-cash` | 否 | 无 | 可选：当前可用高流动性现金（元），用于初始化看板底部「未来 90 天防断流提示卡」；不传不报错 |
 
 ### 典型用法
 

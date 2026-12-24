@@ -27,6 +27,12 @@ from finance_pipeline.engine import (  # noqa: E402
     summarize,
     validate_rules,
 )
+from finance_pipeline.recurring import (  # noqa: E402
+    build_finance_summary,
+    compute_90d_cashflow_guard,
+    compute_burn_baseline,
+    detect_recurring_bills,
+)
 from finance_pipeline.parsers import PdfReader, _normalize_cjk_spaces, parse_alipay_csv  # noqa: E402
 import compare_years  # noqa: E402
 import build_dashboard  # noqa: E402
@@ -445,6 +451,250 @@ class TestBillDoctorPipeline(unittest.TestCase):
         }
         with self.assertRaises(ValueError):
             validate_rules(dup_rules)
+
+    def test_recurring_bills_detection_and_no_double_counting(self) -> None:
+        """验证月付/季付/年付自动挖掘与防重复扣减勾稽守恒。"""
+        records = []
+        # 1. 月付房贷月供（12 期，基础刚需，不可暂停）
+        for m in range(1, 13):
+            records.append({
+                "date": f"2025-{m:02d}-10", "month": f"2025-{m:02d}",
+                "source": "招商银行", "scope": "债务偿还",
+                "cat1": "刚性债务偿还", "cat2": "房贷月供",
+                "direction": "支出", "amount": Decimal("5000.00"), "net": Decimal("-5000.00"),
+                "counterparty": "招商银行个贷", "item": "住房按揭贷款还款",
+                "tier": "", "one_off": "否",
+            })
+        # 2. 月付可暂停数字订阅（6 期，弹性品质，可暂停）
+        for m in range(1, 7):
+            records.append({
+                "date": f"2025-{m:02d}-05", "month": f"2025-{m:02d}",
+                "source": "支付宝", "scope": "真实消费",
+                "cat1": "数字订阅与会员", "cat2": "软件与云服务",
+                "direction": "支出", "amount": Decimal("68.00"), "net": Decimal("-68.00"),
+                "counterparty": "支付宝-云盘会员(001)", "item": "自动续费",
+                "tier": "弹性品质", "one_off": "否",
+            })
+        # 3. 季付物业费（4 期：1/4/7/10 月，基础刚需，不可暂停）
+        for m in (1, 4, 7, 10):
+            records.append({
+                "date": f"2025-{m:02d}-12", "month": f"2025-{m:02d}",
+                "source": "微信", "scope": "真实消费",
+                "cat1": "居家与水电通信", "cat2": "物业水电燃气",
+                "direction": "支出", "amount": Decimal("900.00"), "net": Decimal("-900.00"),
+                "counterparty": "阳光物业服务", "item": "季度物业费",
+                "tier": "基础刚需", "one_off": "否",
+            })
+        # 4. 年付商业医疗险（2025-04 单年 1 期 >=500 元，契约保障，不可暂停）
+        records.append({
+            "date": "2025-04-15", "month": "2025-04",
+            "source": "支付宝", "scope": "真实消费",
+            "cat1": "人身保险", "cat2": "健康险",
+            "direction": "支出", "amount": Decimal("3600.00"), "net": Decimal("-3600.00"),
+            "counterparty": "示例人寿保险", "item": "百万医疗险续保",
+            "tier": "契约保障", "one_off": "否",
+        })
+        # 5. 日常浮动刚需（每月生鲜买菜 1200 元，不同商户/金额波动，不应被误识为固定账单）
+        for m in range(1, 13):
+            records.append({
+                "date": f"2025-{m:02d}-18", "month": f"2025-{m:02d}",
+                "source": "微信", "scope": "真实消费",
+                "cat1": "餐饮与生鲜", "cat2": "生鲜买菜",
+                "direction": "支出", "amount": Decimal(str(900 + (m % 4) * 200)),
+                "net": Decimal(str(-(900 + (m % 4) * 200))),
+                "counterparty": f"菜市场商户{m}", "item": "买菜",
+                "tier": "基础刚需", "one_off": "否",
+            })
+        # 6. 一次性大件（应进入 one_off_outliers，不计入日常浮动刚需）
+        records.append({
+            "date": "2025-06-18", "month": "2025-06",
+            "source": "支付宝", "scope": "真实消费",
+            "cat1": "日用网购与休闲", "cat2": "数码家电",
+            "direction": "支出", "amount": Decimal("8000.00"), "net": Decimal("-8000.00"),
+            "counterparty": "Apple Store", "item": "MacBook",
+            "tier": "弹性品质", "one_off": "是",
+        })
+
+        bills, matched = detect_recurring_bills(records)
+        by_name = {b["name"]: b for b in bills}
+        self.assertIn("房贷月供", by_name)
+        self.assertEqual(by_name["房贷月供"]["cycle"], "monthly")
+        self.assertFalse(by_name["房贷月供"]["cancellable"])
+        self.assertEqual(by_name["房贷月供"]["evidence_count"], 12)
+
+        self.assertIn("云盘会员", by_name)
+        self.assertEqual(by_name["云盘会员"]["cycle"], "monthly")
+        self.assertTrue(by_name["云盘会员"]["cancellable"])
+
+        self.assertIn("阳光物业服务", by_name)
+        self.assertEqual(by_name["阳光物业服务"]["cycle"], "quarterly")
+        self.assertEqual(by_name["阳光物业服务"]["due_months"], [1, 4, 7, 10])
+        self.assertFalse(by_name["阳光物业服务"]["cancellable"])
+
+        self.assertIn("示例人寿保险", by_name)
+        self.assertEqual(by_name["示例人寿保险"]["cycle"], "yearly")
+        self.assertEqual(by_name["示例人寿保险"]["due_months"], [4])
+        self.assertFalse(by_name["示例人寿保险"]["cancellable"])
+
+        # 防重复扣减与勾稽守恒：12个月满期下 日常浮动刚需 + 月化周期刚需 == 原刚性月均
+        baseline, recon = compute_burn_baseline(records, bills, matched, month_count=12)
+        self.assertEqual(baseline["monthly_floating_rigid_burn"], 1200.0)
+        self.assertEqual(baseline["monthly_recurring_rigid_burn"], 5600.0)  # 5000 + 900/3 + 3600/12
+        self.assertEqual(baseline["monthly_cancellable_subscriptions"], 68.0)
+        self.assertAlmostEqual(
+            baseline["monthly_floating_rigid_burn"] + recon["matched_rigid_hist_monthly"],
+            recon["orig_monthly_rigid_burn"],
+            places=2,
+        )
+        self.assertAlmostEqual(
+            baseline["monthly_floating_rigid_burn"] + baseline["monthly_recurring_rigid_burn"],
+            recon["orig_monthly_rigid_burn"],
+            places=2,
+        )
+
+    def test_finance_summary_schema_and_90d_guard(self) -> None:
+        """验证 finance_summary.json schema 1.0 与 90 天防断流测算（含缺省现金与红灯预警）。"""
+        summary = {
+            "schema_version": "1.0",
+            "generated_at": "2026-12-17",
+            "period": {"start": "2026-01-01", "end": "2026-03-31", "months": 3},
+            "ending_balance": {
+                "known_bank_balance": 12000.0,
+                "source": "招商银行借记卡流水期末勾稽余额",
+                "note": "仅含已导入借记卡，不含未导入理财/现金账户",
+            },
+            "burn_baseline": {
+                "monthly_floating_rigid_burn": 2000.0,
+                "monthly_recurring_rigid_burn": 4300.0,
+                "monthly_cancellable_subscriptions": 100.0,
+            },
+            "recurring_bills": [
+                {
+                    "name": "房贷月供", "amount": 4000.0, "cycle": "monthly",
+                    "due_months": list(range(1, 13)), "due_day_est": 10,
+                    "category": "房贷月供", "rigidity": "基础刚需",
+                    "cancellable": False, "confidence": "high", "evidence_count": 3,
+                },
+                {
+                    "name": "商业医疗险", "amount": 3600.0, "cycle": "yearly",
+                    "due_months": [4], "due_day_est": 15,
+                    "category": "人身保险", "rigidity": "契约保障",
+                    "cancellable": False, "confidence": "medium", "evidence_count": 1,
+                },
+                {
+                    "name": "视频与AI会员", "amount": 100.0, "cycle": "monthly",
+                    "due_months": list(range(1, 13)), "due_day_est": 5,
+                    "category": "数字订阅与会员", "rigidity": "弹性品质",
+                    "cancellable": True, "confidence": "high", "evidence_count": 3,
+                },
+            ],
+            "one_off_outliers": [],
+        }
+
+        # 1. 未传 current_cash：不报错，返回 missing_cash，但仍列出到期大额账单与可暂停订阅
+        g_missing = compute_90d_cashflow_guard(summary, current_cash=None)
+        self.assertEqual(g_missing["status"], "missing_cash")
+        self.assertIsNone(g_missing["min_balance"])
+        self.assertEqual(g_missing["start_month"], "2026-04")
+        self.assertEqual(g_missing["end_month"], "2026-06")
+        self.assertEqual(g_missing["cancellable_monthly_saving"], 100.0)
+        self.assertTrue(any(b["name"] == "商业医疗险" and b["month"] == "2026-04" for b in g_missing["upcoming_major_bills"]))
+
+        # 2. 传入现金 20000：4月出9700(余10300)，5月出6100(余4200)，6月出6100(余-1900) -> 红灯
+        g_low = compute_90d_cashflow_guard(summary, current_cash=20000.0)
+        self.assertEqual(g_low["status"], "red_alert")
+        self.assertTrue(g_low["red_alert"])
+        self.assertEqual(g_low["min_balance_month"], "2026-06")
+        self.assertEqual(g_low["min_balance"], -1900.0)
+
+        # 3. 传入充足现金 50000：安全绿灯
+        g_ok = compute_90d_cashflow_guard(summary, current_cash=50000.0)
+        self.assertEqual(g_ok["status"], "ok")
+        self.assertFalse(g_ok["red_alert"])
+        self.assertEqual(g_ok["min_balance"], 28100.0)
+
+    def test_cli_and_dashboard_finance_summary_and_guard_compat(self) -> None:
+        """端到端验证 run_analysis 输出 finance_summary.json 且 build_dashboard 在有无 --current-cash 下均正常。"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_csv = Path(tmpdir) / "合并财务明细账_2025.csv"
+            out_fs = Path(tmpdir) / "finance_summary.json"
+            out_html_no_cash = Path(tmpdir) / "dashboard_no_cash.html"
+            out_html_with_cash = Path(tmpdir) / "dashboard_with_cash.html"
+
+            r1 = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "run_analysis.py"),
+                    "--bill-dir", str(self.demo_dir),
+                    "--config", str(self.demo_rules),
+                    "--start-date", "2025-01-01",
+                    "--end-date", "2025-06-30",
+                    "--out-csv", str(out_csv),
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(r1.returncode, 0, msg=r1.stderr)
+            self.assertTrue(out_fs.exists())
+            fs_data = json.loads(out_fs.read_text(encoding="utf-8"))
+            self.assertEqual(fs_data["schema_version"], "1.0")
+            for k in ("period", "ending_balance", "burn_baseline", "recurring_bills", "one_off_outliers"):
+                self.assertIn(k, fs_data)
+
+            # 不传 --current-cash 正常出看板
+            r2 = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "build_dashboard.py"),
+                    "--root", tmpdir, "--out", str(out_html_no_cash),
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(r2.returncode, 0, msg=r2.stderr)
+            html_no_cash = out_html_no_cash.read_text(encoding="utf-8")
+            self.assertIn("panel-guard-90d", html_no_cash)
+            self.assertIn("missing_cash", html_no_cash)
+
+            # 传入 --current-cash 正常出看板并写入测算值
+            r3 = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "build_dashboard.py"),
+                    "--root", tmpdir, "--out", str(out_html_with_cash),
+                    "--current-cash", "15000",
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(r3.returncode, 0, msg=r3.stderr)
+            html_with_cash = out_html_with_cash.read_text(encoding="utf-8")
+            self.assertIn("red_alert", html_with_cash)
+
+    def test_empty_records_summarize_and_missing_bill_dir_guard(self):
+        """验证空记录调用 summarize 不触发 float.quantize 崩溃，且 --bill-dir 不存在时提前报错且不覆盖已有 CSV。"""
+        summary = summarize(
+            [],
+            cmb_recon={'file': None, 'total_records': 0, 'opening_balance': '0.00', 'closing_balance': '0.00', 'mismatch_count': 0, 'mismatches': [], 'accounts': []},
+            unknown_summaries=[],
+            cc_stats={'uncovered_credit_repayments': []},
+            start_date='2025-01-01',
+            end_date='2025-12-31',
+        )
+        self.assertEqual(summary['core_metrics']['real_consumption'], '0')
+        self.assertEqual(summary['core_metrics']['monthly_avg_consumption'], '0.00')
+        self.assertEqual(summary['core_metrics']['monthly_avg_recurring_consumption'], '0.00')
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_csv = Path(tmpdir) / "existing.csv"
+            out_csv.write_text("keep-me\n", encoding="utf-8")
+            missing_dir = Path(tmpdir) / "not-exist-dir"
+            r = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "run_analysis.py"),
+                    "--bill-dir", str(missing_dir),
+                    "--config", str(self.demo_rules),
+                    "--out-csv", str(out_csv),
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("账单目录不存在", r.stderr)
+            self.assertEqual(out_csv.read_text(encoding="utf-8"), "keep-me\n")
 
 
 if __name__ == "__main__":

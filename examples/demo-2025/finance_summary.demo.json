@@ -1,0 +1,162 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2025-12-01",
+  "period": {
+    "start": "2025-01-01",
+    "end": "2025-11-30",
+    "months": 11
+  },
+  "ending_balance": {
+    "known_bank_balance": 24850.6,
+    "source": "招商银行借记卡流水期末勾稽余额",
+    "note": "仅含已导入借记卡，不含未导入理财/现金账户"
+  },
+  "burn_baseline": {
+    "monthly_floating_rigid_burn": 2013.64,
+    "monthly_recurring_rigid_burn": 7949.0,
+    "monthly_cancellable_subscriptions": 148.0
+  },
+  "recurring_bills": [
+    {
+      "name": "房贷月供",
+      "amount": 5200.0,
+      "cycle": "monthly",
+      "due_months": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "due_day_est": 10,
+      "category": "房贷月供",
+      "rigidity": "基础刚需",
+      "cancellable": false,
+      "confidence": "high",
+      "evidence_count": 11
+    },
+    {
+      "name": "固定赡养-长辈A",
+      "amount": 2000.0,
+      "cycle": "monthly",
+      "due_months": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "due_day_est": 1,
+      "category": "沉没成本(亲友转出)",
+      "rigidity": "基础刚需",
+      "cancellable": false,
+      "confidence": "high",
+      "evidence_count": 11
+    },
+    {
+      "name": "示例社区物业",
+      "amount": 960.0,
+      "cycle": "quarterly",
+      "due_months": [
+        1,
+        4,
+        7,
+        10
+      ],
+      "due_day_est": 12,
+      "category": "居家与水电通信",
+      "rigidity": "基础刚需",
+      "cancellable": false,
+      "confidence": "high",
+      "evidence_count": 4
+    },
+    {
+      "name": "示例人寿商业医疗险",
+      "amount": 3600.0,
+      "cycle": "yearly",
+      "due_months": [
+        4
+      ],
+      "due_day_est": 15,
+      "category": "人身保险",
+      "rigidity": "契约保障",
+      "cancellable": false,
+      "confidence": "medium",
+      "evidence_count": 1
+    },
+    {
+      "name": "示例AI与云盘订阅",
+      "amount": 148.0,
+      "cycle": "monthly",
+      "due_months": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "due_day_est": 8,
+      "category": "数字订阅与会员",
+      "rigidity": "弹性品质",
+      "cancellable": true,
+      "confidence": "high",
+      "evidence_count": 11
+    },
+    {
+      "name": "示例电信宽带",
+      "amount": 129.0,
+      "cycle": "monthly",
+      "due_months": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "due_day_est": 3,
+      "category": "居家与水电通信",
+      "rigidity": "基础刚需",
+      "cancellable": false,
+      "confidence": "high",
+      "evidence_count": 11
+    }
+  ],
+  "one_off_outliers": [
+    {
+      "date": "2025-06-18",
+      "amount": 6999.0,
+      "category": "日用网购与休闲",
+      "sub_category": "数码家电",
+      "counterparty": "示例数码旗舰店",
+      "item": "笔记本电脑换新"
+    }
+  ]
+}
