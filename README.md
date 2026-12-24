@@ -5,9 +5,9 @@
 [![Privacy Guard](https://github.com/hanalice/bill-doctor/actions/workflows/privacy-check.yml/badge.svg)](https://github.com/hanalice/bill-doctor/actions/workflows/privacy-check.yml)
 [![Release](https://img.shields.io/github/v/release/hanalice/bill-doctor?include_prereleases)](https://github.com/hanalice/bill-doctor/releases)
 
-> **本地离线引擎 · 确定性 Python 校验 + 可选 AI 对话洗账 · 个人财务全景诊断与跨年趋势看板**
+> **微信、支付宝与银行卡账单合并、去重与对账稽核工具 · Python 本地离线财务分析 + 可选 AI 对话洗账· 个人财务全景诊断与跨年趋势看板**
 
-将杂乱的 **招商银行 / 建设银行多借记卡 PDF + 招行信用卡月度 PDF + 支付宝 CSV + 微信支付 XLSX** 四账合一，自动完成分币种余额勾稽（0 误差）、跨账单去重、12 大类 × 34 项二级刚性分层与单笔人工覆写，输出标准 15 列年度明细账、深度财务诊断报告与完全离线的交互式 HTML Dashboard。
+将杂乱的 **招商银行 / 建设银行多借记卡 PDF + 招行信用卡月度 PDF + 支付宝账单 CSV + 微信支付账单 XLSX** 四账合一，自动完成分币种余额勾稽（对账 / 稽核，0 误差）、跨账单去重、12 大类 × 34 项二级刚性分层与单笔人工覆写，输出标准 15 列年度明细账、深度个人财务分析报告与完全离线的交互式 HTML Dashboard。
 
 ![多年收支与储蓄趋势预览](docs/images/多年收支与储蓄趋势.png)
 
@@ -23,6 +23,12 @@
 > 注：以上预览图均基于 100% 虚构的演示数据生成。
 
 ---
+
+## 解决什么问题
+
+* **多平台账单分散难合并**：同时使用微信、支付宝、招商银行/建设银行借记卡与信用卡，年度流水格式各异，手工整理 Excel 容易重复记账。
+* **流水核对易出错、不放心全交给 AI**：用确定性 Python 脚本完成跨账单去重、余额勾稽与对账稽核，避免 AI 直接算错金额。
+* **不想学 Beancount，又担心账单隐私**：零复式记账门槛，纯命令行模式 100% 本地离线完成个人财务分析与跨年对比。
 
 ## 核心特性
 
