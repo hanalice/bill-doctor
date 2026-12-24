@@ -1070,8 +1070,21 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       const avgCons = Math.round(((latest.cons - (latest.oneOffCons || 0)) / latest.monthCount) / 200) * 200;
       const avgSunk = Math.round((latest.sunk / latest.monthCount) / 200) * 200;
       const avgDebt = Math.round((latest.debt / latest.monthCount) / 200) * 200;
+      let initRigid = avgDebt + avgSunk;
+      // 优先使用未结清的周期刚性账单月化合计，避免把已结清贷款摊入当前月度刚性支出
+      if (GUARD_INIT && GUARD_INIT.summary && Array.isArray(GUARD_INIT.summary.recurring_bills)) {
+        const startYm = (GUARD_INIT.guard && GUARD_INIT.guard.start_month) || '';
+        const activeRigid = GUARD_INIT.summary.recurring_bills
+          .filter(b => !b.cancellable && !b.settled && (!b.end_month || !startYm || startYm <= b.end_month))
+          .reduce((acc, b) => {
+            const amt = Number(b.amount || 0);
+            const eq = b.cycle === 'yearly' ? amt / 12 : b.cycle === 'quarterly' ? amt / 3 : amt;
+            return acc + eq;
+          }, 0);
+        initRigid = Math.round(activeRigid / 200) * 200;
+      }
       document.getElementById('sim-cons').value = Math.min(15000, Math.max(1500, avgCons));
-      document.getElementById('sim-rigid').value = Math.min(25000, Math.max(0, avgDebt + avgSunk));
+      document.getElementById('sim-rigid').value = Math.min(25000, Math.max(0, initRigid));
     }
 
     function updateSim() {
