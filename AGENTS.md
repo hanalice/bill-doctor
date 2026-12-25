@@ -30,7 +30,13 @@
 * **零兼容包袱，直接按目标实现**：当前处于 `0.x` 早期迭代且尚无外部真实用户阶段，代码与配置设计**直接按目标状态实现，不为历史版本写多余的向后兼容或降级代码**，允许引入 Breaking Changes。
 * **显式变更告知**：每次引入不兼容变更时，**必须在 `CHANGELOG.md`（及 GitHub Release Notes）中单列 `### Breaking Changes` 显式说明**。
 
+## AI 参与透明披露与 Changelog 规范
+
+* **默认纯本地原则**：本工具的核心解析、去重、统计、周期账单识别与离线看板默认由纯本地 Python 确定性完成，不依赖 AI。
+* **AI 参与必须显式标注**：编写或更新 `CHANGELOG.md`、Release Notes、`README.md`、`site/` 及相关文档时，凡涉及 AI 参与的功能或环节（即使仅用于生成报告文案、辅助配置或解读待核实项），**必须明确指出「哪个环节用到了 AI、以及进入 AI 上下文的数据边界」**，消除用户对隐私的顾虑。
+* **Changelog 用户视角**：`CHANGELOG.md` 参考 `0.3.0` 风格精炼撰写，聚焦「用户能做什么、解决了什么问题」，不堆砌内部字段名、函数名或实现细节。
+
 ## 隐私红线
 
-* 本开源仓库严禁提交任何真实个人账单（`.pdf`/`.xlsx`/`.csv`）、真实 `config/rules.json`、个人诊断报告或生成的 `finance_dashboard.html`。
+* 本开源仓库严禁提交任何真实个人账单（`.pdf`/`.xlsx`/`.csv`）、真实 `config/rules.json`、个人诊断报告、`finance_summary.json` 或生成的 `finance_dashboard.html`。
 * 仓库已配置 `.githooks/pre-commit` 与 GitHub Actions 双重隐私门禁；若本地未启用 `git config core.hooksPath .githooks`，提交前请先启用或运行 `bash scripts/check_privacy.sh`。
