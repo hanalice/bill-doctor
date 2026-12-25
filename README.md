@@ -4,6 +4,7 @@
 [![Unit Tests](https://github.com/hanalice/bill-doctor/actions/workflows/test.yml/badge.svg)](https://github.com/hanalice/bill-doctor/actions/workflows/test.yml)
 [![Privacy Guard](https://github.com/hanalice/bill-doctor/actions/workflows/privacy-check.yml/badge.svg)](https://github.com/hanalice/bill-doctor/actions/workflows/privacy-check.yml)
 [![Release](https://img.shields.io/github/v/release/hanalice/bill-doctor?include_prereleases)](https://github.com/hanalice/bill-doctor/releases)
+[![Website](https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E4%B8%BB%E9%A1%B5-GitHub%20Pages-1d4ed8)](https://hanalice.github.io/bill-doctor/)
 
 > **微信、支付宝与银行卡账单合并、去重与对账稽核工具 · Python 本地离线财务分析 + 可选 AI 对话洗账· 个人财务全景诊断与跨年趋势看板**
 
