@@ -24,3 +24,6 @@ Thumbs.db
 
 # 本地 Demo 运行临时输出
 examples/output/
+
+# 忽略NTFS备用数据流
+*:Zone.Identifier
