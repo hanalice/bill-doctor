@@ -100,6 +100,7 @@ python3 scripts/build_dashboard.py
 
 - [x] **中国建设银行（CCB）借记卡账单适配**：多借记卡自动分派与 0 误差勾稽（`v0.2.0`）
 - [x] **国产桌面 AI 助手零命令行适配**：支持 WorkBuddy 与豆包工作冷启动、隐私边界透明化（`v0.3.0`）
+- [x] **周期账单自动挖掘、90 天防断流提示与 `finance_summary.json`**：防重复扣减刚性基线、已结清账单隔离与下游机器可读契约（`v0.4.0`）
 - [ ] **免 Python 环境单文件可执行包**：通过 GitHub Releases 提供 Windows `.exe` 与 macOS 预编译二进制
 - [ ] **更多银行账单适配器**：建行信用卡、工行/农行/中行流水（欢迎在 [Discussions](https://github.com/hanalice/bill-doctor/discussions) 投票或提 Issue 样例）
 
